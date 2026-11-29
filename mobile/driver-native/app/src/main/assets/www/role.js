@@ -32,13 +32,283 @@ function parseJsonArg(encoded) { return JSON.parse(new TextDecoder().decode(Uint
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const normSearch = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const productSearchHaystack = (p) => normSearch([p?.nome, p?.descricao, p?.categoria_nome, p?.subcategoria_nome, p?.marca, p?.sabor, p?.tamanho, p?.sku, p?.codigo_barras].filter(Boolean).join(' '));
-async function api(path, opt = {}) { const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); try { const r = await fetch(API + path, { ...opt, headers: { 'x-request-id': reqId, 'content-type': 'application/json', ...(opt.headers || {}), ...(token ? { authorization: 'Bearer ' + token } : {}) } }); if (!r.ok) { if (r.status === 401 && token && !path.includes('/api/auth/login')) { localStorage.removeItem('xv_token'); localStorage.removeItem('xv_user'); token = null; me = null; alert('Sua sessão expirou. Faça login novamente.'); return loginPage() } let e; try { e = await r.json() } catch { }; throw new Error(e?.error || `HTTP ${r.status}`) } return r.headers.get('content-type')?.includes('application/json') ? r.json() : r.blob() } catch (e) { if (path.startsWith('/api/auth/') || path.startsWith('/api/setup/')) { throw new Error('Não foi possível conectar ao servidor ERP. Verifique sua conexão com a internet ou se o endereço do servidor está correto.'); } if ((!navigator.onLine || e instanceof TypeError || e?.name === 'TypeError' || e.message?.includes('fetch') || e.message?.includes('NetworkError') || e.message?.includes('Failed to fetch')) && opt.method && opt.method !== 'GET') { const q = await queueOffline(path, opt); return { offline: true, queued_id: q.id } } throw e } }
+async function api(path, opt = {}) {
+  const { offlineMeta, ...fetchOpt } = opt || {};
+  const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  try {
+    const r = await fetch(API + path, { ...fetchOpt, headers: { 'x-request-id': reqId, 'content-type': 'application/json', ...(fetchOpt.headers || {}), ...(token ? { authorization: 'Bearer ' + token } : {}) } });
+    if (!r.ok) {
+      if (r.status === 401 && token && !path.includes('/api/auth/login')) {
+        localStorage.removeItem('xv_token');
+        localStorage.removeItem('xv_user');
+        token = null;
+        me = null;
+        alert('Sua sessão expirou. Faça login novamente.');
+        return loginPage();
+      }
+      let e;
+      try { e = await r.json(); } catch { }
+      throw new Error(e?.error || `HTTP ${r.status}`);
+    }
+    return r.headers.get('content-type')?.includes('application/json') ? r.json() : r.blob();
+  } catch (e) {
+    if (path.startsWith('/api/auth/') || path.startsWith('/api/setup/')) {
+      throw new Error('Não foi possível conectar ao servidor ERP. Verifique sua conexão com a internet ou se o endereço do servidor está correto.');
+    }
+    if ((!navigator.onLine || e instanceof TypeError || e?.name === 'TypeError' || e.message?.includes('fetch') || e.message?.includes('NetworkError') || e.message?.includes('Failed to fetch')) && fetchOpt.method && fetchOpt.method !== 'GET') {
+      const q = await queueOffline(path, fetchOpt, offlineMeta);
+      return { offline: true, queued_id: q.id };
+    }
+    throw e;
+  }
+}
 function money(v) { const n = Number(v); return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number.isFinite(n) ? n : 0) }
 function offlineDb() { return new Promise((resolve, reject) => { const r = indexedDB.open('xv-offline-v1-' + encodeURIComponent(me?.id || 'anonymous'), 1); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv'); if (!d.objectStoreNames.contains('queue')) d.createObjectStore('queue', { keyPath: 'id' }) }; r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) }) }
 async function offlinePut(store, key, value) { const d = await offlineDb(); return new Promise((res, rej) => { const t = d.transaction(store, 'readwrite'); t.objectStore(store).put(value, key); t.oncomplete = res; t.onerror = () => rej(t.error) }) }
 async function offlineGet(store, key) { const d = await offlineDb(); return new Promise((res, rej) => { const t = d.transaction(store); const r = t.objectStore(store).get(key); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) }) }
-async function queueOffline(path, opt) { const id = crypto.randomUUID(); const item = { id, path, method: opt.method || 'POST', body: opt.body || '{}', headers: opt.headers || {}, created_at: new Date().toISOString() }; const d = await offlineDb(); await new Promise((res, rej) => { const t = d.transaction('queue', 'readwrite'); t.objectStore('queue').put(item); t.oncomplete = res; t.onerror = () => rej(t.error) }); return item }
-async function syncOfflineQueue() { if (!navigator.onLine) return; const d = await offlineDb(); const rows = await new Promise((res, rej) => { const t = d.transaction('queue'); const q = t.objectStore('queue').getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error) }); let synced = 0; for (const item of (rows || []).sort((a, b) => a.created_at.localeCompare(b.created_at))) { try { await api(item.path, { method: item.method, body: item.body, headers: { ...(item.headers || {}), 'Idempotency-Key': item.headers?.['Idempotency-Key'] || ('OFF-' + item.id) } }); await new Promise((res, rej) => { const t = d.transaction('queue', 'readwrite'); t.objectStore('queue').delete(item.id); t.oncomplete = res; t.onerror = () => rej(t.error) }); synced++ } catch (e) { if (!navigator.onLine) break; console.warn('sync-pending', e.message) } } if (synced > 0) { toastRole(`✓ ${synced} operação(ões) offline sincronizada(s) com sucesso!`); if (typeof roleRealtimeRefresh === 'function') { roleRealtimeRefresh('orders_changed'); roleRealtimeRefresh('stock_changed') } } }
+async function offlineQueueGetAll() { const d = await offlineDb(); return new Promise((res, rej) => { const t = d.transaction('queue'); const r = t.objectStore('queue').getAll(); r.onsuccess = () => res(r.result || []); r.onerror = () => rej(r.error) }) }
+async function offlineQueueGet(id) { const d = await offlineDb(); return new Promise((res, rej) => { const t = d.transaction('queue'); const r = t.objectStore('queue').get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => rej(r.error) }) }
+async function offlineQueuePut(item) { const d = await offlineDb(); return new Promise((res, rej) => { const t = d.transaction('queue', 'readwrite'); t.objectStore('queue').put(item); t.oncomplete = () => res(item); t.onerror = () => rej(t.error) }) }
+async function offlineQueueDelete(id) { const d = await offlineDb(); return new Promise((res, rej) => { const t = d.transaction('queue', 'readwrite'); t.objectStore('queue').delete(id); t.oncomplete = () => res(true); t.onerror = () => rej(t.error) }) }
+async function queueOffline(path, fetchOpt = {}, offlineMeta = null) {
+  const id = crypto.randomUUID();
+  const item = {
+    id,
+    path,
+    method: fetchOpt.method || 'POST',
+    body: fetchOpt.body || '{}',
+    headers: { ...(fetchOpt.headers || {}) },
+    meta: offlineMeta || null,
+    sync_status: 'PENDING',
+    sync_error: null,
+    attempts: 0,
+    created_at: new Date().toISOString()
+  };
+  await offlineQueuePut(item);
+  return item;
+}
+let _isSyncingQueue = false;
+let _resyncQueued = false;
+window._editingOfflineQueueId = null;
+window._syncedOfflineOrderMap = new Map();
+async function syncOfflineQueue() {
+  if (!navigator.onLine || !token) return;
+  if (_isSyncingQueue) {
+    _resyncQueued = true;
+    return;
+  }
+  _isSyncingQueue = true;
+  let synced = 0;
+  let hadError = false;
+  let aborted = false;
+  try {
+    let pass = 0;
+    do {
+      _resyncQueued = false;
+      pass++;
+      const rows = await offlineQueueGetAll();
+      const sorted = (rows || []).slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      for (const rawItem of sorted) {
+        if (!navigator.onLine) {
+          aborted = true;
+          break;
+        }
+        const item = await offlineQueueGet(rawItem.id);
+        if (!item) continue;
+        if (item.id === window._editingOfflineQueueId) continue;
+        if (item.sync_status === 'ERROR') continue;
+
+        const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+        const idemKey = item.headers?.['Idempotency-Key'] || item.headers?.['idempotency-key'] || ('OFF-' + item.id);
+        const headers = {
+          'x-request-id': reqId,
+          'content-type': 'application/json',
+          ...(item.headers || {}),
+          'Idempotency-Key': idemKey,
+          ...(token ? { authorization: 'Bearer ' + token } : {})
+        };
+
+        let r;
+        try {
+          r = await fetch(API + item.path, {
+            method: item.method || 'POST',
+            body: item.body,
+            headers
+          });
+        } catch (netErr) {
+          aborted = true;
+          break;
+        }
+
+        if (!navigator.onLine || r.status >= 500 || r.status === 429) {
+          aborted = true;
+          break;
+        }
+
+        if (r.status === 401 || r.status === 403) {
+          aborted = true;
+          toastRole('Sessão expirada. Faça login novamente para enviar seus pedidos pendentes.', true);
+          break;
+        }
+
+        if (!r.ok && r.status >= 400 && r.status < 500) {
+          let errJson = null;
+          try { errJson = await r.json(); } catch (_) { }
+          const msg = errJson?.error || errJson?.message || `HTTP ${r.status}`;
+          await offlineQueuePut({
+            ...item,
+            sync_status: 'ERROR',
+            sync_error: msg,
+            http_status: r.status,
+            attempts: Number(item.attempts || 0) + 1
+          });
+          hadError = true;
+          continue;
+        }
+
+        if (r.ok) {
+          let data = null;
+          try {
+            if (typeof r.json === 'function') data = await r.json();
+          } catch (_) { }
+          if ((item.method || 'POST').toUpperCase() === 'POST' && item.path === '/api/orders' && data?.item?.id) {
+            window._syncedOfflineOrderMap.set(item.id, data.item.id);
+            try {
+              const cachedItems = (item.meta?.itens_detalhados || []).map(it => ({
+                produto_id: it.produto_id,
+                produto_nome: it.produto_nome || '',
+                quantidade: Number(it.quantidade || 0),
+                preco_unitario_aplicado: Number(it.preco_unitario || 0),
+                subtotal: Math.round(Number(it.preco_unitario || 0) * 100) * Number(it.quantidade || 0) / 100
+              }));
+              await offlinePut('kv', 'sellerOrderDetail_' + data.item.id, {
+                order: {
+                  ...data.item,
+                  cliente_nome: data.item.cliente_nome || item.meta?.cliente_nome || 'Cliente'
+                },
+                items: cachedItems
+              });
+            } catch (_) { }
+          }
+          await offlineQueueDelete(item.id);
+          synced++;
+        }
+      }
+      if (aborted) break;
+    } while (_resyncQueued && navigator.onLine && pass < 2);
+  } finally {
+    _isSyncingQueue = false;
+    _resyncQueued = false;
+  }
+
+  if (synced > 0) {
+    toastRole(`✓ ${synced} operação(ões) offline sincronizada(s) com sucesso!`);
+    if (typeof roleRealtimeRefresh === 'function') {
+      roleRealtimeRefresh('orders_changed');
+      roleRealtimeRefresh('stock_changed');
+    }
+  } else if (hadError) {
+    const hdr = document.querySelector('.mobile-header strong, .mobile-header h1')?.textContent;
+    if (hdr === 'Meus pedidos' && !document.querySelector('#sellerOrderEditForm') && typeof sellerOrders === 'function') {
+      sellerOrders();
+    }
+  }
+}
+function formatSellerOfflineBundleTime(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+  } catch (_) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+}
+function updateSellerOfflineBadge(bundle) {
+  const el = document.getElementById('sellerOfflineStatusBadge');
+  if (!el) return;
+  if (bundle && bundle.generated_at) {
+    const hhmm = formatSellerOfflineBundleTime(bundle.generated_at);
+    el.textContent = hhmm ? `📦 Offline pronto · ${hhmm}` : '📦 Offline pronto';
+    el.style.display = 'inline-flex';
+  } else {
+    el.style.display = 'none';
+  }
+}
+let _sellerOfflineBundlePromise = null;
+async function refreshSellerOfflineBundle(silent = true) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+  if (!token) return null;
+  if (_sellerOfflineBundlePromise) return _sellerOfflineBundlePromise;
+  _sellerOfflineBundlePromise = (async () => {
+    try {
+      const bundle = await api('/api/seller/offline-bundle');
+      if (bundle && Array.isArray(bundle.products)) {
+        await offlinePut('kv', 'sellerOfflineBundle', bundle);
+        window._sellerOfflineBundle = bundle;
+        updateSellerOfflineBadge(bundle);
+        if (!silent) toastRole('✓ Pacote offline atualizado!');
+        return bundle;
+      }
+      return null;
+    } catch (err) {
+      if (!silent) toastRole(err?.message || 'Erro ao atualizar pacote offline.', true);
+      return null;
+    } finally {
+      _sellerOfflineBundlePromise = null;
+    }
+  })();
+  return _sellerOfflineBundlePromise;
+}
+async function getOfflineProductsForClient(clientId) {
+  const bundle = await offlineGet('kv', 'sellerOfflineBundle').catch(() => null);
+  if (bundle && Array.isArray(bundle.products)) {
+    const tableId = (clientId && bundle.client_price_tables && bundle.client_price_tables[clientId])
+      || bundle.mass_price_table_id
+      || null;
+    const priceTable = (tableId && bundle.price_tables && bundle.price_tables[tableId]) ? bundle.price_tables[tableId] : null;
+    return bundle.products.map(p => {
+      const promo = p.promocao_preco != null ? Number(p.promocao_preco) : null;
+      let preco_aplicado = promo ?? Number(p.preco_base);
+      const itemEntry = priceTable?.items?.[p.id];
+      const out = { ...p, preco_base: Number(p.preco_base), preco_aplicado };
+      if (itemEntry) {
+        const qMin = Math.max(1, Number(itemEntry.quantidade_minima || 1));
+        out.preco_tabela = Number(itemEntry.preco);
+        out.quantidade_minima = qMin;
+        out.tabela_preco_nome = priceTable.nome;
+        out.tabela_nome = priceTable.nome;
+        if (qMin <= 1) out.preco_aplicado = Number(itemEntry.preco);
+      }
+      return out;
+    });
+  }
+  let fallback = null;
+  if (clientId) {
+    fallback = await offlineGet('kv', 'sellerProducts_' + clientId).catch(() => null);
+  }
+  if (!fallback) {
+    fallback = await offlineGet('kv', 'sellerProducts').catch(() => null);
+  }
+  if (!fallback) {
+    fallback = await offlineGet('kv', 'sellerCatalogProducts').catch(() => null);
+  }
+  if (!Array.isArray(fallback)) return null;
+  const cachedStock = await offlineGet('kv', 'sellerStock').catch(() => null)
+    || await offlineGet('kv', 'sellerCatalogStock').catch(() => null)
+    || [];
+  const sm = new Map((Array.isArray(cachedStock) ? cachedStock : []).map(x => [x.id, x]));
+  return fallback.map(x => (x.quantidade_disponivel != null ? x : { ...x, ...(sm.get(x.id) || {}) }));
+}
+window.refreshSellerOfflineBundle = refreshSellerOfflineBundle;
+window.getOfflineProductsForClient = getOfflineProductsForClient;
+window.offlineQueueGetAll = offlineQueueGetAll;
+window.offlineQueueGet = offlineQueueGet;
+window.offlineQueuePut = offlineQueuePut;
+window.offlineQueueDelete = offlineQueueDelete;
+window.syncOfflineQueue = syncOfflineQueue;
 let _roleNetTimer = null;
 function handleRoleNetworkChange(isOnline) {
   clearTimeout(_roleNetTimer);
@@ -158,7 +428,13 @@ async function roleRealtimeRefresh(type, payload) {
           }
         }
       } else if (role === 'Vendedor Externo') {
+        if ((type === 'products_changed' || type === 'prices_changed') && navigator.onLine && typeof refreshSellerOfflineBundle === 'function') {
+          refreshSellerOfflineBundle(true).catch(() => { });
+        }
         // 1. Prioridade absoluta: se estiver montando pedido ou navegando catalogo, NUNCA redirecionar a tela
+        if (document.getElementById('sellerOrderEditForm')) {
+          return;
+        }
         if (window.sellerCatalogMode || document.getElementById('sellerCatalogRoot')) {
           if (type === 'stock_changed' || type === 'products_changed' || type === 'prices_changed' || type === 'orders_changed' || type === 'tab_focused') {
             try {
@@ -239,15 +515,15 @@ async function roleRealtimeRefresh(type, payload) {
               }
             } catch (e) { }
           }
-        } else if (document.querySelector('.mobile-header h1')?.textContent === 'Meus pedidos') {
+        } else if ((document.querySelector('.mobile-header strong, .mobile-header h1')?.textContent) === 'Meus pedidos') {
           if (type === 'orders_changed' || type === 'returns_changed' || type === 'tab_focused') {
             sellerOrders();
           }
-        } else if (document.querySelector('.mobile-header h1')?.textContent === 'Painel do mês') {
+        } else if ((document.querySelector('.mobile-header strong, .mobile-header h1')?.textContent) === 'Painel do mês') {
           if (type === 'orders_changed' || type === 'returns_changed' || type === 'tab_focused') {
             sellerDashboard();
           }
-        } else if (document.querySelector('.mobile-header h1')?.textContent === 'Minhas Rotas') {
+        } else if ((document.querySelector('.mobile-header strong, .mobile-header h1')?.textContent) === 'Minhas Rotas') {
           if (type === 'routes_changed' || type === 'seller_routes_changed' || type === 'tab_focused') {
             sellerMyRoutes();
           }
@@ -645,6 +921,7 @@ function focusLastOrderedSellerClient(shouldHighlight = true) {
 }
 
 async function seller(tab = null) {
+  window._editingOfflineQueueId = null;
   captureSellerPortfolioState();
   window.sellerCatalogMode = null;
   window.sellerCurrentTab = tab || window._sellerSavedTab || window.sellerCurrentTab || 'list';
@@ -713,7 +990,10 @@ async function seller(tab = null) {
               📊 Saúde da Carteira (CRM)
             </button>
           </div>
-          <span class="muted" id="sellerClientCount" style="font-weight:750;font-size:13px;">${window.sellerClients.length} clientes na carteira</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="sellerOfflineStatusBadge" class="seller-offline-bundle-badge" style="display:none"></span>
+            <span class="muted" id="sellerClientCount" style="font-weight:750;font-size:13px;">${window.sellerClients.length} clientes na carteira</span>
+          </div>
         </div>
 
         <div class="form" style="display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:10px;">
@@ -741,6 +1021,10 @@ async function seller(tab = null) {
   `;
   document.body.innerHTML = body;
   renderSellerClientsUI();
+  offlineGet('kv', 'sellerOfflineBundle').then(b => { if (b) updateSellerOfflineBadge(b); }).catch(() => { });
+  if (navigator.onLine) {
+    refreshSellerOfflineBundle(true).catch(() => { });
+  }
   if (window._sellerPendingFocusAfterOrder) {
     window._sellerPendingFocusAfterOrder = false;
     focusLastOrderedSellerClient(true);
@@ -1167,16 +1451,324 @@ window.onSellerRouteBairroCheck = onSellerRouteBairroCheck;
 window.deactivateSellerPersonalRoute = deactivateSellerPersonalRoute;
 async function sellerEditOrder(id) {
   try {
-    const x = await api('/api/orders/' + id + '/detail'); const cidParam = x.order?.cliente_id ? '&cliente_id=' + encodeURIComponent(x.order.cliente_id) : ''; let products = { items: [], total: 0 }; for (let page = 1, done = false; !done; page++) { const pg = await api('/api/products?limit=100&page=' + page + cidParam); products.items.push(...pg.items); products.total = pg.total; done = products.items.length >= pg.total || !pg.items.length }
-    const o = x.order; if (o.status !== 'PENDENTE') return alert('Somente pedidos pendentes podem ser editados pelo vendedor.');
-    const existing = new Set(x.items.map(i => i.produto_id)); window.sellerOrderCatalog = products.items.filter(p => !existing.has(p.id));
-    window.sellerOrderItems = new Map(x.items.map(i => [i.produto_id, { produto_id: i.produto_id, quantidade: Number(i.quantidade), nome: i.produto_nome }]));
-    document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Editar pedido ' + esc(o.numero), `${esc(me.nome)} · ${esc(o.nome_fantasia || o.cliente_nome)}`)}<form id="sellerOrderEditForm" class="mobile-card form" style="margin-top:15px"><div class="field"><label>Modalidade</label><select name="modalidade_entrega"><option value="ENTREGA" ${o.modalidade_entrega === 'ENTREGA' ? 'selected' : ''}>Entrega</option><option value="RETIRADA" ${o.modalidade_entrega !== 'ENTREGA' ? 'selected' : ''}>Retirada</option></select></div><div class="field"><label>Desconto</label><input name="desconto_valor" type="number" min="0" step="0.01" value="${Number(o.desconto_valor || 0)}"></div><div class="field"><label>Tipo de desconto</label><select name="desconto_tipo"><option value="VALOR" ${o.desconto_tipo !== 'PERCENTUAL' ? 'selected' : ''}>R$ valor</option><option value="PERCENTUAL" ${o.desconto_tipo === 'PERCENTUAL' ? 'selected' : ''}>%</option></select></div><div class="field" style="grid-column:1/-1"><label>Observações</label><textarea name="observacoes" rows="3">${esc(o.observacoes || '')}</textarea></div><div class="field" style="grid-column:1/-1"><label>Itens do pedido</label><div id="sellerOrderItems"></div></div><div class="field" style="grid-column:1/-1"><label>Adicionar item do catálogo</label><input id="sellerOrderSearch" class="search" placeholder="Pesquisar produto..." oninput="filterSellerOrderCatalog(this)"><div id="sellerOrderCatalog" class="order-catalog-picker"></div></div><div class="actions" style="grid-column:1/-1"><button type="button" class="btn" onclick="sellerOrders()">Cancelar</button><button class="btn primary">Salvar alterações</button></div></form></div></div>`;
+    const strId = String(id || '');
+    if (strId.startsWith('OFF-')) {
+      const queueId = strId.slice(4);
+      window._editingOfflineQueueId = queueId;
+      const mappedId = window._syncedOfflineOrderMap?.get(queueId);
+      if (mappedId) {
+        window._editingOfflineQueueId = null;
+        return sellerEditOrder(mappedId);
+      }
+      const qItem = await offlineQueueGet(queueId);
+      if (!qItem) {
+        const mappedAfter = window._syncedOfflineOrderMap?.get(queueId);
+        window._editingOfflineQueueId = null;
+        if (mappedAfter) return sellerEditOrder(mappedAfter);
+        alert('Pedido offline não encontrado (pode já ter sido sincronizado ou excluído).');
+        return sellerOrders();
+      }
+      let bodyObj = {};
+      try { bodyObj = JSON.parse(qItem.body || '{}'); } catch (_) { }
+      const meta = qItem.meta || {};
+      const clienteId = meta.cliente_id || bodyObj.cliente_id || '';
+      let allProducts = await getOfflineProductsForClient(clienteId);
+      if ((!allProducts || !allProducts.length) && navigator.onLine) {
+        try {
+          const cidParam = clienteId ? '?cliente_id=' + encodeURIComponent(clienteId) : '';
+          const onlineProds = await api('/api/products' + cidParam);
+          allProducts = onlineProds?.items || [];
+        } catch (_) { }
+      }
+      allProducts = Array.isArray(allProducts) ? allProducts : [];
+      const allById = new Map(allProducts.map(p => [p.id, p]));
+      const rawItems = Array.isArray(meta.itens_detalhados) && meta.itens_detalhados.length
+        ? meta.itens_detalhados
+        : (Array.isArray(bodyObj.itens) ? bodyObj.itens.map(it => {
+          const cp = allById.get(it.produto_id);
+          return {
+            produto_id: it.produto_id,
+            produto_nome: cp?.nome || 'Produto',
+            quantidade: Number(it.quantidade),
+            preco_unitario: cp ? priceForLine(cp, it.quantidade) : 0
+          };
+        }) : []);
+      const metaById = new Map(rawItems.map(it => [it.produto_id, it]));
+      const o = {
+        id: strId,
+        numero: meta.numero_provisorio || ('OFF-' + queueId.slice(0, 6).toUpperCase()),
+        cliente_id: clienteId,
+        cliente_nome: meta.cliente_nome || 'Cliente',
+        modalidade_entrega: meta.modalidade_entrega || bodyObj.modalidade_entrega || 'ENTREGA',
+        desconto_tipo: meta.desconto_tipo || bodyObj.desconto_tipo || 'VALOR',
+        desconto_valor: Number(meta.desconto_valor ?? bodyObj.desconto_valor ?? 0),
+        observacoes: meta.observacoes ?? bodyObj.observacoes ?? '',
+        status: 'PENDENTE'
+      };
+      const existing = new Set(rawItems.map(i => i.produto_id));
+      window.sellerOrderAllProducts = allProducts;
+      window.sellerOrderCatalog = allProducts.filter(p => !existing.has(p.id));
+      window.sellerOrderItems = new Map(rawItems.map(i => {
+        const cp = allById.get(i.produto_id) || {};
+        return [i.produto_id, { ...cp, produto_id: i.produto_id, quantidade: Number(i.quantidade), nome: i.produto_nome || cp.nome || 'Produto', preco_unitario: i.preco_unitario }];
+      }));
+      const errBanner = (qItem.sync_status === 'ERROR' && qItem.sync_error)
+        ? `<div class="offline-sync-error-box" style="grid-column:1/-1;margin-top:0">⚠️ Erro no último envio: ${esc(qItem.sync_error)}</div>`
+        : '';
+      document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Editar pedido ' + esc(o.numero), `${esc(me.nome)} · ${esc(o.cliente_nome)} · Offline`)}<form id="sellerOrderEditForm" class="mobile-card form" style="margin-top:15px">${errBanner}<div class="field"><label>Modalidade</label><select name="modalidade_entrega"><option value="ENTREGA" ${o.modalidade_entrega === 'ENTREGA' ? 'selected' : ''}>Entrega</option><option value="RETIRADA" ${o.modalidade_entrega !== 'ENTREGA' ? 'selected' : ''}>Retirada</option></select></div><div class="field"><label>Desconto</label><input name="desconto_valor" type="number" min="0" step="0.01" value="${Number(o.desconto_valor || 0)}"></div><div class="field"><label>Tipo de desconto</label><select name="desconto_tipo"><option value="VALOR" ${o.desconto_tipo !== 'PERCENTUAL' ? 'selected' : ''}>R$ valor</option><option value="PERCENTUAL" ${o.desconto_tipo === 'PERCENTUAL' ? 'selected' : ''}>%</option></select></div><div class="field" style="grid-column:1/-1"><label>Observações</label><textarea name="observacoes" rows="3">${esc(o.observacoes || '')}</textarea></div><div class="field" style="grid-column:1/-1"><label>Itens do pedido</label><div id="sellerOrderItems"></div></div><div class="field" style="grid-column:1/-1"><label>Adicionar item do catálogo</label><input id="sellerOrderSearch" class="search" placeholder="Pesquisar produto..." oninput="filterSellerOrderCatalog(this)"><div id="sellerOrderCatalog" class="order-catalog-picker"></div></div><div class="actions" style="grid-column:1/-1"><button type="button" class="btn" onclick="window._editingOfflineQueueId=null;sellerOrders()">Cancelar</button><button class="btn primary">Salvar alterações</button></div></form></div></div>`;
+      renderSellerOrderItems(); filterSellerOrderCatalog($('#sellerOrderSearch'));
+      $('#sellerOrderEditForm').onsubmit = async e => {
+        e.preventDefault();
+        const f = Object.fromEntries(new FormData(e.currentTarget));
+        const itens = [...window.sellerOrderItems.values()].filter(i => Number(i.quantidade) > 0).map(i => ({ produto_id: i.produto_id, quantidade: Number(i.quantidade) }));
+        if (!itens.length) return alert('O pedido precisa manter pelo menos um item.');
+        try {
+          const latestQ = await offlineQueueGet(queueId);
+          if (!latestQ) {
+            const mappedNow = window._syncedOfflineOrderMap?.get(queueId);
+            window._editingOfflineQueueId = null;
+            if (mappedNow) {
+              toastRole('Este pedido já foi sincronizado. Recarregando...');
+              return sellerEditOrder(mappedNow);
+            }
+            return sellerOrders();
+          }
+          let latestBody = {};
+          try { latestBody = JSON.parse(latestQ.body || '{}'); } catch (_) { }
+          const dTipo = f.desconto_tipo || 'VALOR';
+          const dVal = Math.max(0, Number(f.desconto_valor || 0));
+          const modalidade = f.modalidade_entrega || 'ENTREGA';
+          const obs = String(f.observacoes || '').trim();
+          const nextBody = {
+            ...latestBody,
+            cliente_id: clienteId,
+            itens,
+            modalidade_entrega: modalidade,
+            desconto_tipo: dTipo,
+            desconto_valor: dVal,
+            observacoes: obs
+          };
+          const itens_detalhados = itens.map(it => {
+            const prod = allById.get(it.produto_id) || window.sellerOrderItems.get(it.produto_id);
+            const fallbackUnit = Number(metaById.get(it.produto_id)?.preco_unitario || 0);
+            const unit = prod && (prod.preco_tabela != null || prod.promocao_preco != null || prod.preco_aplicado != null || prod.preco_base != null)
+              ? priceForLine(prod, it.quantidade)
+              : fallbackUnit;
+            return {
+              produto_id: it.produto_id,
+              produto_nome: prod?.nome || metaById.get(it.produto_id)?.produto_nome || 'Produto',
+              quantidade: Number(it.quantidade),
+              preco_unitario: unit
+            };
+          });
+          const subtotalEst = itens_detalhados.reduce((acc, it) => acc + it.quantidade * it.preco_unitario, 0);
+          const discAmt = dTipo === 'PERCENTUAL'
+            ? Math.min(subtotalEst, Math.round(subtotalEst * Math.min(100, dVal)) / 100)
+            : Math.min(subtotalEst, dVal);
+          const total_estimado = Math.max(0, Math.round((subtotalEst - discAmt) * 100) / 100);
+          const shouldRenewKey = latestQ.sync_status === 'ERROR' || Number(latestQ.attempts || 0) > 0;
+          const nextHeaders = { ...(latestQ.headers || {}) };
+          if (shouldRenewKey) {
+            nextHeaders['Idempotency-Key'] = 'SELLER-' + crypto.randomUUID();
+          }
+          await offlineQueuePut({
+            ...latestQ,
+            body: JSON.stringify(nextBody),
+            headers: nextHeaders,
+            meta: {
+              ...(latestQ.meta || {}),
+              cliente_id: clienteId,
+              cliente_nome: o.cliente_nome,
+              numero_provisorio: o.numero,
+              itens_detalhados,
+              desconto_tipo: dTipo,
+              desconto_valor: dVal,
+              modalidade_entrega: modalidade,
+              observacoes: obs,
+              total_estimado
+            },
+            sync_status: 'PENDING',
+            sync_error: null,
+            http_status: null
+          });
+          window._editingOfflineQueueId = null;
+          if (navigator.onLine) {
+            await syncOfflineQueue();
+          } else {
+            toastRole('Pedido offline atualizado.');
+          }
+          await sellerOrders();
+        } catch (z) {
+          alert(z.message);
+        }
+      };
+      return;
+    }
+
+    window._editingOfflineQueueId = null;
+    let x = null;
+    try {
+      x = await api('/api/orders/' + id + '/detail');
+      if (x && x.order) {
+        await offlinePut('kv', 'sellerOrderDetail_' + id, x).catch(() => { });
+      }
+    } catch (detailErr) {
+      x = await offlineGet('kv', 'sellerOrderDetail_' + id).catch(() => null);
+      if (!x) {
+        const bundle = await offlineGet('kv', 'sellerOfflineBundle').catch(() => null);
+        x = bundle?.pending_order_details?.[id] || null;
+      }
+      if (!x) throw detailErr;
+    }
+    const o = x.order;
+    if (o.status !== 'PENDENTE') return alert('Somente pedidos pendentes podem ser editados pelo vendedor.');
+    const cidParam = o?.cliente_id ? '&cliente_id=' + encodeURIComponent(o.cliente_id) : '';
+    let products = { items: [], total: 0 };
+    try {
+      for (let page = 1, done = false; !done; page++) {
+        const pg = await api('/api/products?limit=100&page=' + page + cidParam);
+        products.items.push(...(pg.items || []));
+        products.total = pg.total;
+        done = products.items.length >= pg.total || !(pg.items || []).length;
+      }
+    } catch (prodErr) {
+      const offlineProds = await getOfflineProductsForClient(o.cliente_id);
+      if (!offlineProds) throw prodErr;
+      products = { items: offlineProds, total: offlineProds.length };
+    }
+    const allProducts = products.items || [];
+    const allById = new Map(allProducts.map(p => [p.id, p]));
+    const existing = new Set((x.items || []).map(i => i.produto_id));
+    window.sellerOrderAllProducts = allProducts;
+    window.sellerOrderCatalog = allProducts.filter(p => !existing.has(p.id));
+    window.sellerOrderItems = new Map((x.items || []).map(i => {
+      const cp = allById.get(i.produto_id) || {};
+      return [i.produto_id, { ...cp, produto_id: i.produto_id, quantidade: Number(i.quantidade), nome: i.produto_nome || cp.nome || 'Produto', preco_unitario_aplicado: i.preco_unitario_aplicado }];
+    }));
+    document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Editar pedido ' + esc(o.numero), `${esc(me.nome)} · ${esc(o.nome_fantasia || o.cliente_nome)}`)}<form id="sellerOrderEditForm" class="mobile-card form" style="margin-top:15px"><div class="field"><label>Modalidade</label><select name="modalidade_entrega"><option value="ENTREGA" ${o.modalidade_entrega === 'ENTREGA' ? 'selected' : ''}>Entrega</option><option value="RETIRADA" ${o.modalidade_entrega !== 'ENTREGA' ? 'selected' : ''}>Retirada</option></select></div><div class="field"><label>Desconto</label><input name="desconto_valor" type="number" min="0" step="0.01" value="${Number(o.desconto_valor || 0)}"></div><div class="field"><label>Tipo de desconto</label><select name="desconto_tipo"><option value="VALOR" ${o.desconto_tipo !== 'PERCENTUAL' ? 'selected' : ''}>R$ valor</option><option value="PERCENTUAL" ${o.desconto_tipo === 'PERCENTUAL' ? 'selected' : ''}>%</option></select></div><div class="field" style="grid-column:1/-1"><label>Observações</label><textarea name="observacoes" rows="3">${esc(o.observacoes || '')}</textarea></div><div class="field" style="grid-column:1/-1"><label>Itens do pedido</label><div id="sellerOrderItems"></div></div><div class="field" style="grid-column:1/-1"><label>Adicionar item do catálogo</label><input id="sellerOrderSearch" class="search" placeholder="Pesquisar produto..." oninput="filterSellerOrderCatalog(this)"><div id="sellerOrderCatalog" class="order-catalog-picker"></div></div><div class="actions" style="grid-column:1/-1"><button type="button" class="btn" onclick="window._editingOfflineQueueId=null;sellerOrders()">Cancelar</button><button class="btn primary">Salvar alterações</button></div></form></div></div>`;
     renderSellerOrderItems(); filterSellerOrderCatalog($('#sellerOrderSearch'));
-    $('#sellerOrderEditForm').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.currentTarget)); const itens = [...window.sellerOrderItems.values()].filter(i => Number(i.quantidade) > 0).map(i => ({ produto_id: i.produto_id, quantidade: Number(i.quantidade) })); if (!itens.length) return alert('O pedido precisa manter pelo menos um item.'); try { await api('/api/orders/' + id, { method: 'PUT', body: JSON.stringify({ ...f, itens }) }); alert('Pedido atualizado e PDF regenerado.'); sellerOrders() } catch (z) { alert(z.message) } }
-  } catch (e) { alert(e.message) }
+    $('#sellerOrderEditForm').onsubmit = async e => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(e.currentTarget));
+      const itens = [...window.sellerOrderItems.values()].filter(i => Number(i.quantidade) > 0).map(i => ({ produto_id: i.produto_id, quantidade: Number(i.quantidade) }));
+      if (!itens.length) return alert('O pedido precisa manter pelo menos um item.');
+      const dTipo = f.desconto_tipo || 'VALOR';
+      const dVal = Math.max(0, Number(f.desconto_valor || 0));
+      const modalidade = f.modalidade_entrega || o.modalidade_entrega || 'ENTREGA';
+      const obs = String(f.observacoes || '').trim();
+      const payload = { ...f, modalidade_entrega: modalidade, desconto_tipo: dTipo, desconto_valor: dVal, observacoes: obs, itens };
+      const itens_detalhados = itens.map(it => {
+        const prod = allById.get(it.produto_id) || window.sellerOrderItems.get(it.produto_id);
+        const unit = prod && (prod.preco_tabela != null || prod.promocao_preco != null || prod.preco_aplicado != null || prod.preco_base != null)
+          ? priceForLine(prod, it.quantidade)
+          : Number(prod?.preco_unitario_aplicado || 0);
+        return {
+          produto_id: it.produto_id,
+          produto_nome: prod?.nome || 'Produto',
+          quantidade: Number(it.quantidade),
+          preco_unitario: unit
+        };
+      });
+      const subtotalEst = itens_detalhados.reduce((acc, it) => acc + it.quantidade * it.preco_unitario, 0);
+      const discAmt = dTipo === 'PERCENTUAL'
+        ? Math.min(subtotalEst, Math.round(subtotalEst * Math.min(100, dVal)) / 100)
+        : Math.min(subtotalEst, dVal);
+      const total_estimado = Math.max(0, Math.round((subtotalEst - discAmt) * 100) / 100);
+      const editMeta = {
+        cliente_id: o.cliente_id,
+        cliente_nome: o.nome_fantasia || o.cliente_nome || 'Cliente',
+        numero: o.numero,
+        itens_detalhados,
+        desconto_tipo: dTipo,
+        desconto_valor: dVal,
+        modalidade_entrega: modalidade,
+        observacoes: obs,
+        total_estimado
+      };
+      const putPath = '/api/orders/' + id;
+      const updateLocalCaches = async (savedOrderObj = null) => {
+        const nextOrder = {
+          ...o,
+          ...(savedOrderObj || {}),
+          modalidade_entrega: modalidade,
+          desconto_tipo: dTipo,
+          desconto_valor: dVal,
+          observacoes: obs,
+          total: savedOrderObj?.total != null ? Number(savedOrderObj.total) : total_estimado
+        };
+        const nextDetailItems = itens_detalhados.map(it => ({
+          produto_id: it.produto_id,
+          produto_nome: it.produto_nome,
+          quantidade: it.quantidade,
+          preco_unitario_aplicado: it.preco_unitario,
+          subtotal: Math.round(it.preco_unitario * 100) * it.quantidade / 100
+        }));
+        await offlinePut('kv', 'sellerOrderDetail_' + id, { order: nextOrder, items: nextDetailItems }).catch(() => { });
+        const cachedOrders = await offlineGet('kv', 'sellerOrders').catch(() => null);
+        if (cachedOrders && Array.isArray(cachedOrders.items)) {
+          cachedOrders.items = cachedOrders.items.map(ord => ord.id === id ? { ...ord, total: nextOrder.total, observacoes: obs, desconto_tipo: dTipo, desconto_valor: dVal, modalidade_entrega: modalidade } : ord);
+          await offlinePut('kv', 'sellerOrders', cachedOrders).catch(() => { });
+        }
+      };
+      try {
+        const existingQueue = await offlineQueueGetAll().catch(() => []);
+        const existingPut = existingQueue.find(q => (q.method || '').toUpperCase() === 'PUT' && q.path === putPath);
+        if (!navigator.onLine && existingPut) {
+          const shouldRenewKey = existingPut.sync_status === 'ERROR' || Number(existingPut.attempts || 0) > 0;
+          const nextHeaders = { ...(existingPut.headers || {}) };
+          if (shouldRenewKey) nextHeaders['Idempotency-Key'] = 'EDIT-' + crypto.randomUUID();
+          await offlineQueuePut({
+            ...existingPut,
+            body: JSON.stringify(payload),
+            headers: nextHeaders,
+            meta: editMeta,
+            sync_status: 'PENDING',
+            sync_error: null,
+            http_status: null
+          });
+          await updateLocalCaches();
+          toastRole('Alterações salvas offline.');
+          return sellerOrders();
+        }
+        const res = await api(putPath, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+          headers: { 'Idempotency-Key': 'EDIT-' + crypto.randomUUID() },
+          offlineMeta: editMeta
+        });
+        if (res?.offline) {
+          if (existingPut && existingPut.id !== res.queued_id) {
+            const shouldRenewKey = existingPut.sync_status === 'ERROR' || Number(existingPut.attempts || 0) > 0;
+            const nextHeaders = { ...(existingPut.headers || {}) };
+            if (shouldRenewKey) nextHeaders['Idempotency-Key'] = 'EDIT-' + crypto.randomUUID();
+            await offlineQueuePut({
+              ...existingPut,
+              body: JSON.stringify(payload),
+              headers: nextHeaders,
+              meta: editMeta,
+              sync_status: 'PENDING',
+              sync_error: null,
+              http_status: null
+            });
+            await offlineQueueDelete(res.queued_id).catch(() => { });
+          }
+          await updateLocalCaches();
+          toastRole('Alterações salvas offline.');
+          return sellerOrders();
+        }
+        await updateLocalCaches(res?.item || null);
+        alert('Pedido atualizado e PDF regenerado.');
+        sellerOrders();
+      } catch (z) {
+        alert(z.message);
+      }
+    };
+  } catch (e) {
+    window._editingOfflineQueueId = null;
+    alert(e.message);
+  }
 }
-function renderSellerOrderItems() { const h = $('#sellerOrderItems'); if (!h) return; h.innerHTML = [...window.sellerOrderItems.values()].map(i => { const catProd = (window.sellerOrderCatalog || []).find(x => x.id === i.produto_id) || i; const hasTier = catProd?.preco_tabela != null && Number(catProd?.quantidade_minima) > 1; const tName = esc(catProd?.tabela_preco_nome || catProd?.tabela_nome || 'Oferta'); return `<div class="seller-edit-item" style="flex-wrap:wrap;gap:6px"><div style="flex:1;min-width:160px"><strong>${esc(i.nome)}</strong>${hasTier ? `<small style="display:block;color:var(--xv-orange,#fd5e02);font-weight:750;cursor:pointer" onclick="window.sellerOrderItems.get('${i.produto_id}').quantidade=${Number(catProd.quantidade_minima)};renderSellerOrderItems()">🏷️ ${tName}: ${money(catProd.preco_tabela)} (mín. ${catProd.quantidade_minima} un.) · <u>Usar ${catProd.quantidade_minima} un.</u></small>` : ''}</div><input type="number" min="1" max="100000" value="${Number(i.quantidade)}" oninput="window.sellerOrderItems.get('${i.produto_id}').quantidade=Number(this.value)"><button type="button" class="btn danger" onclick="window.sellerOrderItems.delete('${i.produto_id}');renderSellerOrderItems()">Remover</button></div>` }).join('') || '<span class="muted">Adicione um item.</span>' }
+function renderSellerOrderItems() { const h = $('#sellerOrderItems'); if (!h) return; h.innerHTML = [...window.sellerOrderItems.values()].map(i => { const catProd = (window.sellerOrderAllProducts || window.sellerOrderCatalog || []).find(x => x.id === i.produto_id) || i; const hasTier = catProd?.preco_tabela != null && Number(catProd?.quantidade_minima) > 1; const tName = esc(catProd?.tabela_preco_nome || catProd?.tabela_nome || 'Oferta'); return `<div class="seller-edit-item" style="flex-wrap:wrap;gap:6px"><div style="flex:1;min-width:160px"><strong>${esc(i.nome)}</strong>${hasTier ? `<small style="display:block;color:var(--xv-orange,#fd5e02);font-weight:750;cursor:pointer" onclick="window.sellerOrderItems.get('${i.produto_id}').quantidade=${Number(catProd.quantidade_minima)};renderSellerOrderItems()">🏷️ ${tName}: ${money(catProd.preco_tabela)} (mín. ${catProd.quantidade_minima} un.) · <u>Usar ${catProd.quantidade_minima} un.</u></small>` : ''}</div><input type="number" min="1" max="100000" value="${Number(i.quantidade)}" oninput="window.sellerOrderItems.get('${i.produto_id}').quantidade=Number(this.value)"><button type="button" class="btn danger" onclick="window.sellerOrderItems.delete('${i.produto_id}');renderSellerOrderItems()">Remover</button></div>` }).join('') || '<span class="muted">Adicione um item.</span>' }
 function filterSellerOrderCatalog(input) { const q = normSearch(input.value).trim(); const items = (window.sellerOrderCatalog || []).filter(p => !q || productSearchHaystack(p).includes(q)); $('#sellerOrderCatalog').innerHTML = items.map(p => { const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1; return `<div class="order-catalog-item" style="flex-wrap:wrap;gap:6px"><span><strong>${esc(p.nome)}</strong><small>${esc(p.sku || 'Sem SKU')} · ${money(p.preco_aplicado ?? p.preco_base)}</small>${p.preco_tabela != null ? `<small style="display:block;color:var(--xv-orange,#fd5e02);font-weight:750">🏷️ ${tName}: ${money(p.preco_tabela)}${hasMin ? ` (a partir de ${p.quantidade_minima} un.)` : ''}</small>` : ''}</span><div style="display:flex;gap:6px;flex-wrap:wrap">${hasMin ? `<button type="button" class="btn primary" style="padding:5px 10px;font-size:12px" onclick="addSellerOrderItem('${p.id}',${Number(p.quantidade_minima)})">⚡ Mín. ${p.quantidade_minima} un.</button>` : ''}<button type="button" class="btn" onclick="addSellerOrderItem('${p.id}',1)">Adicionar</button></div></div>` }).join('') || '<span class="muted">Nenhum produto encontrado.</span>' }
 function addSellerOrderItem(id, qtyToAdd = 1) { const p = (window.sellerOrderCatalog || []).find(x => x.id === id); if (!p) return; const q = Math.max(1, Number(qtyToAdd) || 1); if (window.sellerOrderItems.has(id)) window.sellerOrderItems.get(id).quantidade += q; else window.sellerOrderItems.set(id, { ...p, produto_id: id, quantidade: q, nome: p.nome }); renderSellerOrderItems(); filterSellerOrderCatalog($('#sellerOrderSearch')) }
 // Miniatura padronizada usada pelo Vendedor Externo e pela Loja Online (object-fit: contain, nunca corta a imagem).
@@ -1361,6 +1953,9 @@ async function sellerRefreshHome() {
       await syncOfflineQueue().catch(() => { });
     }
     await seller(window.sellerCurrentTab || 'list');
+    if (navigator.onLine && typeof refreshSellerOfflineBundle === 'function') {
+      refreshSellerOfflineBundle(true).catch(() => { });
+    }
     toastRole('✓ Dados atualizados com sucesso!');
   } catch (err) {
     toastRole(err.message || 'Erro ao atualizar dados', true);
@@ -1369,16 +1964,49 @@ async function sellerRefreshHome() {
 window.sellerRefreshHome = sellerRefreshHome;
 
 async function sellerCancelOrder(id, numero, returnClientId = null) {
+  const strId = String(id || '');
+  if (strId.startsWith('OFF-')) {
+    if (!confirm(`Deseja realmente excluir o pedido offline ${numero || 'selecionado'}?\n\nEle ainda não foi enviado ao servidor e será removido do aparelho.`)) {
+      return;
+    }
+    const queueId = strId.slice(4);
+    try {
+      await offlineQueueDelete(queueId);
+      if (window._editingOfflineQueueId === queueId) {
+        window._editingOfflineQueueId = null;
+      }
+      toastRole(`Pedido offline ${numero || ''} excluído.`);
+      if (returnClientId) {
+        sellerClientProfile(returnClientId);
+      } else {
+        await sellerOrders();
+      }
+    } catch (err) {
+      alert(err.message || 'Erro ao excluir pedido offline.');
+    }
+    return;
+  }
+
   if (!confirm(`Deseja realmente cancelar/excluir o pedido ${numero || 'selecionado'}?\n\n• As reservas dos produtos serão estornadas para o estoque.\n• O pedido será removido da lista ativa.`)) {
     return;
   }
   const motivo = prompt('Motivo do cancelamento/exclusão (opcional):', 'Cancelado pelo vendedor') ?? '';
   try {
+    const existingQueue = await offlineQueueGetAll().catch(() => []);
+    const pendingPuts = existingQueue.filter(q => (q.method || '').toUpperCase() === 'PUT' && q.path === '/api/orders/' + id);
+    if (!navigator.onLine && pendingPuts.length) {
+      for (const pq of pendingPuts) {
+        await offlineQueueDelete(pq.id).catch(() => { });
+      }
+    }
     const res = await api('/api/orders/' + encodeURIComponent(id) + '/cancel', {
       method: 'POST',
       body: JSON.stringify({ motivo: motivo || 'Cancelado pelo vendedor' })
     });
     if (res?.offline) {
+      for (const pq of pendingPuts) {
+        await offlineQueueDelete(pq.id).catch(() => { });
+      }
       alert('Cancelamento/exclusão salvo no aparelho e será enviado quando a conexão retornar.');
     } else {
       toastRole(`Pedido ${numero || ''} cancelado e estornado com sucesso.`);
@@ -1391,7 +2019,7 @@ async function sellerCancelOrder(id, numero, returnClientId = null) {
     if (returnClientId) {
       sellerClientProfile(returnClientId);
     } else {
-      sellerOrders();
+      await sellerOrders();
     }
   } catch (err) {
     alert(err.message || 'Erro ao cancelar/excluir pedido.');
@@ -1525,21 +2153,26 @@ async function sellerNewOrder(clientOrId) {
         api('/api/seller/stock').catch(() => ({ items: [] })),
         api('/api/categories').catch(() => ({ categorias: [], subcategorias: [] }))
       ]);
+      await offlinePut('kv', 'sellerProducts_' + client.id, p.items || []);
       await offlinePut('kv', 'sellerProducts', p.items || []);
       await offlinePut('kv', 'sellerStock', s.items || []);
       await offlinePut('kv', 'sellerCategories', cats);
     } catch (e) {
       console.warn('sellerNewOrder fallback cache', e);
-      const cp = await offlineGet('kv', 'sellerProducts');
-      const cs = await offlineGet('kv', 'sellerStock');
-      const ccats = await offlineGet('kv', 'sellerCategories');
+      const cp = await getOfflineProductsForClient(client.id);
+      const cs = await offlineGet('kv', 'sellerStock').catch(() => null);
+      let ccats = await offlineGet('kv', 'sellerCategories').catch(() => null);
+      if (!ccats) {
+        const bundle = await offlineGet('kv', 'sellerOfflineBundle').catch(() => null);
+        if (bundle?.categories) ccats = bundle.categories;
+      }
       if (cp) p = { items: cp };
       if (cs) s = { items: cs };
       if (ccats) cats = ccats;
-      if (!cp && !p.items?.length) throw e;
+      if (!cp || !cp.length) throw e;
     }
     const sm = new Map((s.items || []).map(x => [x.id, x]));
-    window.sellerProducts = (p.items || []).map(x => ({ ...x, ...(sm.get(x.id) || {}) }));
+    window.sellerProducts = (p.items || []).map(x => (x.quantidade_disponivel != null && !sm.has(x.id) ? x : { ...x, ...(sm.get(x.id) || {}) }));
     window.sellerCategories = cats.categorias || [];
     window.sellerSubcategories = cats.subcategorias || [];
     window.sellerOrderItems = new Map();
@@ -1761,6 +2394,38 @@ async function submitSellerOrder(clientId) {
   const discVal = Number(window._sellerCurrentDiscountVal !== undefined ? window._sellerCurrentDiscountVal : ($('#sellerDiscount')?.value || $('#sellerFloatingDiscount')?.value || 0));
   const obs = (window._sellerCurrentObs !== undefined ? window._sellerCurrentObs : ($('#sellerObs')?.value || $('#sellerFloatingObs')?.value || '')).trim();
 
+  const clientObj = window.sellerCurrentClient?.id === targetClientId
+    ? window.sellerCurrentClient
+    : ((window.sellerClients || []).find(c => c.id === targetClientId) || (window.sellerCrmData?.items || []).find(c => c.id === targetClientId));
+  const cliente_nome = clientObj?.nome_fantasia || clientObj?.razao_social || 'Cliente';
+  const numero_provisorio = 'OFF-' + Date.now().toString(36).toUpperCase().slice(-6);
+  const itens_detalhados = items.map(x => {
+    const quantidade = Number(x.quantidade);
+    const preco_unitario = priceForLine(x, quantidade);
+    return {
+      produto_id: x.produto_id,
+      produto_nome: x.nome || x.produto_nome || 'Produto',
+      quantidade,
+      preco_unitario
+    };
+  });
+  const subtotalEst = itens_detalhados.reduce((acc, it) => acc + it.quantidade * it.preco_unitario, 0);
+  const discAmt = discType === 'PERCENTUAL'
+    ? Math.min(subtotalEst, Math.round(subtotalEst * Math.min(100, Math.max(0, discVal))) / 100)
+    : Math.min(subtotalEst, Math.max(0, discVal));
+  const total_estimado = Math.max(0, Math.round((subtotalEst - discAmt) * 100) / 100);
+  const offlineMeta = {
+    cliente_id: targetClientId,
+    cliente_nome,
+    numero_provisorio,
+    itens_detalhados,
+    desconto_tipo: discType,
+    desconto_valor: discVal,
+    modalidade_entrega: 'ENTREGA',
+    observacoes: obs,
+    total_estimado
+  };
+
   const itens = items.map(x => ({ produto_id: x.produto_id, quantidade: Number(x.quantidade) }));
   window._sellerLastOrderedClientId = targetClientId;
   window._sellerPendingFocusAfterOrder = true;
@@ -1769,6 +2434,7 @@ async function submitSellerOrder(clientId) {
   if (searchInput) searchInput.value = '';
   window.sellerOrderItems = new Map();
   closeSellerFloatingCart();
+  clearSellerDraftCart(targetClientId).catch(() => { });
   toastRole('Enviando pedido...');
   sellerOrders();
   Realtime.emit('orders_changed');
@@ -1776,15 +2442,156 @@ async function submitSellerOrder(clientId) {
   try {
     let sellerGeo = { lat: null, lng: null };
     try { sellerGeo = await getSellerOrderLocation(); } catch (_) { }
-    const x = await api('/api/orders', { method: 'POST', body: JSON.stringify({ cliente_id: targetClientId, itens, origem: 'VENDEDOR', desconto_tipo: discType, desconto_valor: discVal, observacoes: obs, origem_lat: sellerGeo?.lat ?? null, origem_lng: sellerGeo?.lng ?? null }), headers: { 'Idempotency-Key': 'SELLER-' + crypto.randomUUID() } });
-    toastRole(x.offline ? 'Pedido salvo offline.' : '✓ Pedido ' + x.item.numero + ' criado e PDF gerado!');
+    const x = await api('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({
+        cliente_id: targetClientId,
+        itens,
+        origem: 'VENDEDOR',
+        modalidade_entrega: 'ENTREGA',
+        desconto_tipo: discType,
+        desconto_valor: discVal,
+        observacoes: obs,
+        origem_lat: sellerGeo?.lat ?? null,
+        origem_lng: sellerGeo?.lng ?? null
+      }),
+      headers: { 'Idempotency-Key': 'SELLER-' + crypto.randomUUID() },
+      offlineMeta
+    });
+    if (x?.offline) {
+      toastRole('Pedido salvo offline.');
+      await sellerOrders();
+      return;
+    }
+    if (x?.item?.id) {
+      await offlinePut('kv', 'sellerOrderDetail_' + x.item.id, {
+        order: {
+          ...x.item,
+          cliente_nome: x.item.cliente_nome || cliente_nome
+        },
+        items: itens_detalhados.map(it => ({
+          produto_id: it.produto_id,
+          produto_nome: it.produto_nome,
+          quantidade: it.quantidade,
+          preco_unitario_aplicado: it.preco_unitario,
+          subtotal: Math.round(it.preco_unitario * 100) * it.quantidade / 100
+        }))
+      }).catch(() => { });
+    }
+    toastRole('✓ Pedido ' + (x?.item?.numero || '') + ' criado e PDF gerado!');
     roleRealtimeRefresh('orders_changed');
   } catch (e) { toastRole(e.message, true) }
 }
 async function sellerStock() { captureSellerPortfolioState(); const x = await api('/api/seller/stock'); window._sellerBackNavLevel = 'STOCK'; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Estoque disponível', `${esc(me.nome)} · Somente consulta`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Clientes</button><button class="btn" onclick="sellerOrders()">▣ Pedidos</button><button class="btn primary" onclick="sellerStock()">↻ Atualizar</button></div><div class="mobile-card"><input id="sellerStockSearch" class="search" style="background:#fff;color:#172033" placeholder="Pesquisar produto" oninput="sellerStockFilter(this)"></div><div id="sellerStockList">${x.items.map(sellerStockRow).join('')}</div></div></div>`; initSellerScrollFloatingBack() }
 function sellerStockRow(x) { return `<article class="mobile-card seller-stock-row" data-search="${esc(productSearchHaystack(x))}"><div class="route-row">${x.foto_url ? `<img class="catalog-mini-photo" src="${esc(x.foto_url)}" alt="${esc(x.nome)}" onerror="this.style.display='none'">` : `<div class="client-icon">◉</div>`}<div><h3>${esc(x.nome)}</h3><div class="muted">SKU: ${esc(x.sku)}</div><div class="muted">${esc(x.descricao || 'Sem descrição')}</div></div><strong class="orange">${x.quantidade_disponivel}</strong></div></article>` }
 function sellerStockFilter(i) { const q = normSearch(i.value).trim(); document.querySelectorAll('.seller-stock-row').forEach(x => x.style.display = !q || x.dataset.search.includes(q) ? '' : 'none') }
-async function sellerOrders() { captureSellerPortfolioState(); let x; try { x = await api('/api/orders'); await offlinePut('kv', 'sellerOrders', x) } catch (e) { x = await offlineGet('kv', 'sellerOrders') || { items: [] } } document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Meus pedidos', `${esc(me.nome)} · Apenas pedidos do vendedor`)}<div class="mobile-nav" style="margin-top:15px;display:flex;gap:6px;flex-wrap:wrap;"><button class="btn" onclick="seller()">♙ Clientes</button><button class="btn primary" onclick="sellerOrders()">↻ Atualizar</button><button class="btn" onclick="sellerDashboard()">▦ Painel do mês</button></div><div class="section-title"><h2>Histórico</h2><span class="muted">${x.items.length} pedidos</span></div>${x.items.map(o => `<article class="mobile-card" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:10px"><strong>${esc(o.numero)}</strong><span class="badge status-${String(o.status).toLowerCase()}">${esc(({ PENDENTE: 'Pendente', SEPARACAO: 'Em separação', ROTA: 'Em rota', CONCLUIDO: 'Concluído', CANCELADO: 'Cancelado' })[o.status] || o.status)}</span></div><h3 style="margin-top:8px">${esc(o.cliente_nome)}</h3><div class="muted">${formatBrasiliaDateTime(o.created_at)} · ${esc(o.origem)}</div><div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px"><strong class="orange" style="font-size:20px">${money(o.total)}</strong><div style="display:flex;gap:6px;flex-wrap:wrap">${o.status === 'PENDENTE' ? `<button class="btn primary" onclick="sellerEditOrder('${o.id}')">Editar pedido</button>` : ''}<button class="btn" onclick="downloadAuthFile('/api/orders/${o.id}/pdf','pedido-${o.numero}.pdf')">Ver PDF</button>${['PENDENTE', 'SEPARACAO'].includes(o.status) ? `<button class="btn danger" onclick="sellerCancelOrder('${o.id}','${esc(o.numero)}')">🗑️ Excluir pedido</button>` : ''}</div></div></article>`).join('') || '<div class="empty-state">Nenhum pedido encontrado.</div>'}</div>${bottom('orders')}</div>` }
+async function retryOfflineOrderSync(queueId) {
+  try {
+    const item = await offlineQueueGet(queueId);
+    if (!item) return sellerOrders();
+    await offlineQueuePut({
+      ...item,
+      sync_status: 'PENDING',
+      sync_error: null,
+      http_status: null,
+      headers: {
+        ...(item.headers || {}),
+        'Idempotency-Key': 'SELLER-' + crypto.randomUUID()
+      }
+    });
+    await sellerOrders();
+    if (navigator.onLine) {
+      await syncOfflineQueue();
+    } else {
+      toastRole('Sem conexão no momento. O pedido será reenviado assim que a rede voltar.', true);
+    }
+  } catch (e) {
+    toastRole(e.message || 'Erro ao tentar reenviar pedido.', true);
+  }
+}
+window.retryOfflineOrderSync = retryOfflineOrderSync;
+async function sellerOrders() {
+  window._editingOfflineQueueId = null;
+  captureSellerPortfolioState();
+  let x;
+  try {
+    x = await api('/api/orders');
+    await offlinePut('kv', 'sellerOrders', x);
+  } catch (e) {
+    x = await offlineGet('kv', 'sellerOrders') || { items: [] };
+  }
+  const queueItems = await offlineQueueGetAll().catch(() => []);
+  const pendingCancels = new Set();
+  const pendingEdits = new Map();
+  const offlineCreates = [];
+  for (const q of (queueItems || [])) {
+    const m = (q.method || 'POST').toUpperCase();
+    const cancelMatch = m === 'POST' && String(q.path || '').match(/^\/api\/orders\/([^/]+)\/cancel$/);
+    if (cancelMatch) {
+      pendingCancels.add(decodeURIComponent(cancelMatch[1]));
+      continue;
+    }
+    const editMatch = m === 'PUT' && String(q.path || '').match(/^\/api\/orders\/([^/]+)$/);
+    if (editMatch) {
+      const oid = decodeURIComponent(editMatch[1]);
+      const prev = pendingEdits.get(oid);
+      if (!prev || String(q.created_at || '') >= String(prev.created_at || '')) {
+        pendingEdits.set(oid, q);
+      }
+      continue;
+    }
+    if (m === 'POST' && q.path === '/api/orders') {
+      let bodyObj = {};
+      try { bodyObj = JSON.parse(q.body || '{}'); } catch (_) { }
+      offlineCreates.push({
+        id: 'OFF-' + q.id,
+        queue_id: q.id,
+        offline_pending: true,
+        sync_status: q.sync_status || 'PENDING',
+        sync_error: q.sync_error || null,
+        http_status: q.http_status || null,
+        numero: q.meta?.numero_provisorio || ('OFF-' + String(q.id).slice(0, 6).toUpperCase()),
+        cliente_id: q.meta?.cliente_id || bodyObj.cliente_id || '',
+        cliente_nome: q.meta?.cliente_nome || 'Cliente',
+        created_at: q.created_at,
+        origem: 'VENDEDOR',
+        status: 'PENDENTE',
+        total: Number(q.meta?.total_estimado ?? 0),
+        observacoes: q.meta?.observacoes ?? bodyObj.observacoes ?? ''
+      });
+    }
+  }
+  offlineCreates.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  const syncedItems = (x.items || [])
+    .filter(o => !pendingCancels.has(o.id))
+    .map(o => {
+      const putItem = pendingEdits.get(o.id);
+      if (!putItem) return o;
+      return {
+        ...o,
+        total: putItem.meta?.total_estimado != null ? Number(putItem.meta.total_estimado) : o.total,
+        observacoes: putItem.meta?.observacoes ?? o.observacoes,
+        _hasPendingEdit: true
+      };
+    });
+  const allItems = [...offlineCreates, ...syncedItems];
+  document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Meus pedidos', `${esc(me.nome)} · Apenas pedidos do vendedor`)}<div class="mobile-nav" style="margin-top:15px;display:flex;gap:6px;flex-wrap:wrap;"><button class="btn" onclick="seller()">♙ Clientes</button><button class="btn primary" onclick="sellerOrders()">↻ Atualizar</button><button class="btn" onclick="sellerDashboard()">▦ Painel do mês</button></div><div class="section-title"><h2>Histórico</h2><span class="muted">${allItems.length} pedidos</span></div>${allItems.map(o => {
+    if (o.offline_pending) {
+      const isErr = o.sync_status === 'ERROR';
+      const badgeHtml = isErr
+        ? '<span class="badge" style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca">⚠️ Erro ao sincronizar</span>'
+        : '<span class="badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a">⏳ Pendente · Offline (aguardando envio)</span>';
+      const errBoxHtml = isErr && o.sync_error
+        ? `<div class="offline-sync-error-box">${esc(o.sync_error)}</div>`
+        : '';
+      const actionsHtml = isErr
+        ? `<button class="btn primary" onclick="sellerEditOrder('${esc(o.id)}')">Editar e reenviar</button><button class="btn" onclick="retryOfflineOrderSync('${esc(o.queue_id)}')">Tentar reenviar</button><button class="btn danger" onclick="sellerCancelOrder('${esc(o.id)}','${esc(o.numero)}')">🗑️ Excluir pedido</button>`
+        : `<button class="btn primary" onclick="sellerEditOrder('${esc(o.id)}')">Editar pedido</button><button class="btn danger" onclick="sellerCancelOrder('${esc(o.id)}','${esc(o.numero)}')">🗑️ Excluir pedido</button>`;
+      return `<article class="mobile-card offline-order-card ${isErr ? 'offline-order-error' : ''}" data-order-id="${esc(o.id)}" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap"><strong>${esc(o.numero)}</strong>${badgeHtml}</div><h3 style="margin-top:8px">${esc(o.cliente_nome)}</h3><div class="muted">${formatBrasiliaDateTime(o.created_at)} · ${esc(o.origem)}</div>${errBoxHtml}<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px"><div><strong class="orange" style="font-size:20px">${money(o.total)}</strong> <small class="muted" style="font-size:11px;font-weight:700">(estimado)</small></div><div style="display:flex;gap:6px;flex-wrap:wrap">${actionsHtml}</div></div></article>`;
+    }
+    return `<article class="mobile-card" data-order-id="${esc(o.id)}" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap"><strong>${esc(o.numero)}</strong><span class="badge status-${String(o.status).toLowerCase()}">${esc(({ PENDENTE: 'Pendente', SEPARACAO: 'Em separação', ROTA: 'Em rota', CONCLUIDO: 'Concluído', CANCELADO: 'Cancelado' })[o.status] || o.status)}</span></div><h3 style="margin-top:8px">${esc(o.cliente_nome)}</h3><div class="muted">${formatBrasiliaDateTime(o.created_at)} · ${esc(o.origem)}${o._hasPendingEdit ? ' · ⏳ Edição offline pendente' : ''}</div><div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px"><strong class="orange" style="font-size:20px">${money(o.total)}</strong><div style="display:flex;gap:6px;flex-wrap:wrap">${o.status === 'PENDENTE' ? `<button class="btn primary" onclick="sellerEditOrder('${o.id}')">Editar pedido</button>` : ''}<button class="btn" onclick="downloadAuthFile('/api/orders/${o.id}/pdf','pedido-${o.numero}.pdf')">Ver PDF</button>${['PENDENTE', 'SEPARACAO'].includes(o.status) ? `<button class="btn danger" onclick="sellerCancelOrder('${o.id}','${esc(o.numero)}')">🗑️ Excluir pedido</button>` : ''}</div></div></article>`;
+  }).join('') || '<div class="empty-state">Nenhum pedido encontrado.</div>'}</div>${bottom('orders')}</div>`;
+}
 function pdvGetDefaultClient() { return (window.pdvClients || []).find(x => x.id === 'CLIENTE-BALCAO' || x.razao_social === 'Cliente Balcão') || { id: 'CLIENTE-BALCAO', razao_social: 'Cliente Balcão' } }
 function pdvResetClient() { const def = pdvGetDefaultClient(); const hidden = $('#pdvClient'), search = $('#pdvClientSearch'), badge = $('#pdvClientBadge'), drop = $('#pdvClientDropdown'); if (hidden) hidden.value = def.id; if (search) { search.value = ''; search.focus() } if (badge) badge.textContent = 'Cliente Balcão (Padrão)'; if (drop) drop.style.display = 'none'; if (search) pdvClientInput(search) }
 async function pdvSelectClient(id) { const c = (window.pdvClients || []).find(x => x.id === id); if (!c) return; const hidden = $('#pdvClient'), search = $('#pdvClientSearch'), badge = $('#pdvClientBadge'), drop = $('#pdvClientDropdown'); if (hidden) hidden.value = c.id; const name = c.razao_social || c.nome_fantasia || 'Cliente'; if (search) search.value = name; const isDefault = c.id === 'CLIENTE-BALCAO' || name === 'Cliente Balcão'; if (badge) badge.textContent = isDefault ? 'Cliente Balcão (Padrão)' : name; if (drop) drop.style.display = 'none'; try { const result = await api('/api/products?cliente_id=' + encodeURIComponent(c.id)); const byId = new Map(result.items.map(product => [product.id, product])); window.pdvProducts = window.pdvProducts.map(product => ({ ...(byId.get(product.id) || product), quantidade_disponivel: product.quantidade_disponivel, quantidade_reservada: product.quantidade_reservada, estoque_minimo: product.estoque_minimo })); const curSearch = $('#pdvSearch'); if (curSearch && curSearch.value.trim()) pdvFilter(curSearch); else pdvRender([]); pdvCartRender() } catch (error) { toastRole('Nao foi possivel atualizar os precos deste cliente. O servidor recalculara ao finalizar.', true) } }

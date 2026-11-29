@@ -269,6 +269,89 @@ if(method==='PUT'&&p.startsWith('/api/products/')){
 }
 
 if(method==='GET'&&p==='/api/seller/stock'){const user=requireRole(req,['seller','admin']);const q=u.searchParams.get('q')||'';return send(res,200,{items:listStock(q).map(x=>({id:x.id,nome:x.nome,sku:x.sku,codigo_barras:x.codigo_barras,marca:x.marca,categoria_nome:x.categoria_nome,subcategoria_nome:x.subcategoria_nome,descricao:x.descricao,quantidade_disponivel:x.quantidade_disponivel}))})}
+if(method==='GET'&&p==='/api/seller/offline-bundle'){
+  const user=requireRole(req,['seller','admin']);
+  const generated_at=new Date().toISOString();
+  const products=all(`
+    SELECT
+      p.id, p.nome, p.sku, p.codigo_barras, p.unidade,
+      COALESCE((SELECT '/media/product-images/'||pi.produto_id||'/'||pi.id||CASE WHEN pi.mime_type='image/png' THEN '.png' WHEN pi.mime_type='image/webp' THEN '.webp' ELSE '.jpg' END FROM produto_imagens pi WHERE pi.produto_id=p.id AND pi.principal=1 ORDER BY pi.ordem LIMIT 1), p.foto_url) foto_url,
+      p.categoria_id, p.subcategoria_id,
+      c.nome categoria_nome, s.nome subcategoria_nome,
+      p.preco_base,
+      (SELECT pr2.preco_promocional FROM promocoes pr2 WHERE pr2.produto_id=p.id AND pr2.ativo=1 AND (pr2.inicio IS NULL OR TRIM(pr2.inicio)='' OR datetime(pr2.inicio)<=datetime('now','localtime') OR datetime(pr2.inicio)<=datetime('now')) AND (pr2.termino IS NULL OR TRIM(pr2.termino)='' OR datetime(pr2.termino)>=datetime('now','localtime')) ORDER BY pr2.created_at DESC, pr2.id DESC LIMIT 1) promocao_preco,
+      (SELECT pr3.nome FROM promocoes pr3 WHERE pr3.produto_id=p.id AND pr3.ativo=1 AND (pr3.inicio IS NULL OR TRIM(pr3.inicio)='' OR datetime(pr3.inicio)<=datetime('now','localtime') OR datetime(pr3.inicio)<=datetime('now')) AND (pr3.termino IS NULL OR TRIM(pr3.termino)='' OR datetime(pr3.termino)>=datetime('now','localtime')) ORDER BY pr3.created_at DESC, pr3.id DESC LIMIT 1) promocao_nome,
+      COALESCE(p.esgotado, 0) esgotado,
+      COALESCE(e.quantidade_disponivel, 0) quantidade_disponivel
+    FROM produtos p
+    LEFT JOIN categorias c ON c.id=p.categoria_id
+    LEFT JOIN subcategorias s ON s.id=p.subcategoria_id
+    LEFT JOIN estoque e ON e.produto_id=p.id
+    WHERE p.ativo=1
+    ORDER BY p.nome
+  `).map(r=>({
+    id:r.id,
+    nome:r.nome,
+    sku:r.sku,
+    codigo_barras:r.codigo_barras,
+    unidade:r.unidade,
+    foto_url:r.foto_url,
+    categoria_id:r.categoria_id,
+    subcategoria_id:r.subcategoria_id,
+    categoria_nome:r.categoria_nome,
+    subcategoria_nome:r.subcategoria_nome,
+    preco_base:Number(r.preco_base),
+    promocao_preco:r.promocao_preco!=null?Number(r.promocao_preco):null,
+    promocao_nome:r.promocao_nome||null,
+    esgotado:Number(r.esgotado||0),
+    quantidade_disponivel:Number(r.quantidade_disponivel||0)
+  }));
+  const categories={
+    categorias:all('SELECT * FROM categorias WHERE ativo=1 ORDER BY ordem,nome'),
+    subcategorias:all('SELECT * FROM subcategorias WHERE ativo=1 ORDER BY ordem,nome')
+  };
+  const mass_price_table_id=getActiveMassPriceTableAll();
+  const activeTables=all('SELECT id, nome FROM tabelas_preco WHERE ativo=1 ORDER BY nome');
+  const activeTableIds=new Set(activeTables.map(t=>t.id));
+  const price_tables={};
+  for(const t of activeTables){
+    price_tables[t.id]={nome:t.nome,items:{}};
+  }
+  const ptItems=all('SELECT i.tabela_id, i.produto_id, i.preco, i.quantidade_minima FROM tabela_preco_itens i JOIN tabelas_preco t ON t.id=i.tabela_id WHERE t.ativo=1');
+  for(const ti of ptItems){
+    if(price_tables[ti.tabela_id]){
+      price_tables[ti.tabela_id].items[ti.produto_id]={
+        preco:Number(ti.preco),
+        quantidade_minima:Math.max(1,Number(ti.quantidade_minima||1))
+      };
+    }
+  }
+  const clientRows=user.role==='seller'
+    ? all("SELECT id, tabela_preco_individual_id, tabela_preco_massa_id, tabela_preco_id FROM clientes WHERE ativo=1 AND id!='CLIENTE-BALCAO' AND vendedor_id=?",[user.sub])
+    : all("SELECT id, tabela_preco_individual_id, tabela_preco_massa_id, tabela_preco_id FROM clientes WHERE ativo=1");
+  const client_price_tables={};
+  for(const c of clientRows){
+    const tid=[c.tabela_preco_individual_id,c.tabela_preco_massa_id,c.tabela_preco_id].find(t=>t&&activeTableIds.has(t))||null;
+    if(tid)client_price_tables[c.id]=tid;
+  }
+  const pendingOrders=user.role==='seller'
+    ? all(`SELECT p.*, c.razao_social cliente_nome, c.nome_fantasia, c.cnpj_cpf, c.email, c.telefone, c.endereco, c.cidade, c.estado, u.nome operador_nome FROM pedidos p JOIN clientes c ON c.id=p.cliente_id LEFT JOIN usuarios u ON u.id=p.operador_id WHERE p.cancelled_at IS NULL AND p.status='PENDENTE' AND (p.operador_id=? OR (c.id!='CLIENTE-BALCAO' AND c.vendedor_id=?)) ORDER BY p.created_at DESC`,[user.sub,user.sub])
+    : all(`SELECT p.*, c.razao_social cliente_nome, c.nome_fantasia, c.cnpj_cpf, c.email, c.telefone, c.endereco, c.cidade, c.estado, u.nome operador_nome FROM pedidos p JOIN clientes c ON c.id=p.cliente_id LEFT JOIN usuarios u ON u.id=p.operador_id WHERE p.cancelled_at IS NULL AND p.status='PENDENTE' ORDER BY p.created_at DESC`);
+  const pending_order_details={};
+  if(pendingOrders.length){
+    const oIds=pendingOrders.map(o=>o.id);
+    const itemsByOrder=new Map();
+    const allItems=all(`SELECT pi.*, pr.nome produto_nome, pr.sku, pr.codigo_barras FROM pedido_itens pi JOIN produtos pr ON pr.id=pi.produto_id WHERE pi.pedido_id IN (${oIds.map(()=>'?').join(',')}) ORDER BY pr.nome`,oIds);
+    for(const it of allItems){
+      if(!itemsByOrder.has(it.pedido_id))itemsByOrder.set(it.pedido_id,[]);
+      itemsByOrder.get(it.pedido_id).push(it);
+    }
+    for(const o of pendingOrders){
+      pending_order_details[o.id]={order:o,items:itemsByOrder.get(o.id)||[]};
+    }
+  }
+  return send(res,200,{generated_at,products,categories,mass_price_table_id,price_tables,client_price_tables,pending_order_details});
+}
 if(method==='GET'&&p==='/api/seller/my-routes'){const user=requireRole(req,['seller','admin']);return send(res,200,{items:all(`SELECT vr.dia_semana,rc.nome,rc.id FROM vendedor_rotas vr JOIN rotas_config rc ON rc.id=vr.rota_config_id WHERE vr.vendedor_id=? ORDER BY vr.dia_semana`,[user.sub]).map(r=>({...r,bairros:all('SELECT bairro FROM rota_bairros WHERE rota_config_id=? ORDER BY ordem',[r.id]).map(x=>x.bairro)}))})}
 if(method==='GET'&&p==='/api/seller/personal-route'){const user=requireRole(req,['seller','admin']);const vid=user.role==='admin'&&u.searchParams.get('vendedor_id')?u.searchParams.get('vendedor_id'):user.sub;return send(res,200,{current:getSellerPersonalRoute(vid)})}
 if(method==='PUT'&&p==='/api/seller/personal-route'){const user=requireRole(req,['seller','admin']);const b=await body(req);const vid=user.sub;const current=saveSellerPersonalRoute(vid,{dia_semana:b.dia_semana,bairros:b.bairros,active:b.active!==false},user.sub);return send(res,200,{ok:true,current})}
