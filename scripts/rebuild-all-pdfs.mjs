@@ -1,10 +1,11 @@
+
 import path from 'node:path';
 import fs from 'node:fs';
 import { all, run, STORAGE } from '../src/db.js';
 import { makeOrderPdf } from '../src/pdf.js';
 
 const orders = all(`
-  SELECT p.*, c.razao_social as cliente_nome, c.nome_fantasia, c.cnpj_cpf
+  SELECT p.*, c.razao_social as cliente_nome, c.nome_fantasia, c.cnpj_cpf, c.telefone as cliente_telefone
   FROM pedidos p
   JOIN clientes c ON p.cliente_id = c.id
 `);
