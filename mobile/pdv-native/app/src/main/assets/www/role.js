@@ -2128,7 +2128,7 @@ async function sellerClearCartAndDraft() {
 
 async function sellerNewOrder(clientOrId) {
   captureSellerPortfolioState();
-  try { getSellerOrderLocation().catch(() => { }); } catch (_) { }
+  try { window.AndroidApp?.warmUpLocation?.(); } catch (_) { }
 
   try {
     let client = clientOrId;
@@ -2346,9 +2346,15 @@ async function getSellerOrderLocation() {
       const raw = window.AndroidApp.getLastLocation();
       if (raw) {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && Number.isFinite(parsed.lat) && Number.isFinite(parsed.lng)) {
-          window._currentSellerGeo = { lat: parsed.lat, lng: parsed.lng };
-          return window._currentSellerGeo;
+        if (
+          parsed &&
+          Number.isFinite(parsed.lat) &&
+          Number.isFinite(parsed.lng) &&
+          !(parsed.lat === 0 && parsed.lng === 0) &&
+          (parsed.ageMs == null || (Number.isFinite(parsed.ageMs) && parsed.ageMs >= 0 && parsed.ageMs <= 45000)) &&
+          (parsed.accuracy == null || (Number.isFinite(parsed.accuracy) && parsed.accuracy > 0 && parsed.accuracy <= 150))
+        ) {
+          return { lat: parsed.lat, lng: parsed.lng };
         }
       }
     }
@@ -2356,23 +2362,24 @@ async function getSellerOrderLocation() {
     console.warn('Native GPS fallback:', e);
   }
 
-  if (window._currentSellerGeo && Number.isFinite(window._currentSellerGeo.lat) && Number.isFinite(window._currentSellerGeo.lng)) {
-    return window._currentSellerGeo;
-  }
-
   if (typeof navigator !== 'undefined' && navigator.geolocation) {
     try {
       const pos = await new Promise((resolve, reject) => {
         navigator.geolocation.getCurrentPosition(resolve, reject, {
           enableHighAccuracy: true,
-          timeout: 3500,
-          maximumAge: 60000
+          timeout: 8000,
+          maximumAge: 0
         });
       });
-      if (pos && pos.coords) {
-        const geo = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        window._currentSellerGeo = geo;
-        return geo;
+      if (
+        pos &&
+        pos.coords &&
+        Number.isFinite(pos.coords.latitude) &&
+        Number.isFinite(pos.coords.longitude) &&
+        !(pos.coords.latitude === 0 && pos.coords.longitude === 0) &&
+        (!Number.isFinite(pos.coords.accuracy) || pos.coords.accuracy <= 150)
+      ) {
+        return { lat: pos.coords.latitude, lng: pos.coords.longitude };
       }
     } catch (err) {
       console.warn('GPS não obtido:', err.message);

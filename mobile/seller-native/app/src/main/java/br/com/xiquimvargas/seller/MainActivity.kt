@@ -5,6 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -12,6 +15,8 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -20,7 +25,9 @@ import android.webkit.*
 import android.widget.*
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 class MainActivity : Activity() {
 
@@ -32,6 +39,11 @@ class MainActivity : Activity() {
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private val FILE_CHOOSER_REQ = 1001
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var latestFreshLocation: Location? = null
+    private var activeLocationListener: LocationListener? = null
+    @Volatile
+    private var isForegroundActive: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,7 +117,96 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun hasLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun locationAgeMs(loc: Location): Long {
+        val elapsedNanos = loc.elapsedRealtimeNanos
+        if (elapsedNanos > 0L) {
+            return (SystemClock.elapsedRealtimeNanos() - elapsedNanos) / 1_000_000L
+        }
+        return System.currentTimeMillis() - loc.time
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startForegroundLocationUpdates() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread {
+                if (isForegroundActive && !isFinishing && !isDestroyed) {
+                    startForegroundLocationUpdates()
+                }
+            }
+            return
+        }
+        try {
+            if (!hasLocationPermission()) return
+            if (activeLocationListener != null) return
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    try {
+                        if (location.hasAccuracy() &&
+                            location.accuracy > 0f &&
+                            location.accuracy <= 150f &&
+                            location.latitude.isFinite() &&
+                            location.longitude.isFinite() &&
+                            !(location.latitude == 0.0 && location.longitude == 0.0)
+                        ) {
+                            latestFreshLocation = location
+                        }
+                    } catch (_: Exception) {}
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+                override fun onProviderEnabled(provider: String) {}
+
+                override fun onProviderDisabled(provider: String) {}
+            }
+            var registered = false
+            for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+                try {
+                    if (lm.isProviderEnabled(provider)) {
+                        lm.requestLocationUpdates(provider, 5000L, 10f, listener, Looper.getMainLooper())
+                        registered = true
+                    }
+                } catch (_: Exception) {}
+            }
+            if (registered) {
+                activeLocationListener = listener
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun stopForegroundLocationUpdates() {
+        try {
+            val listener = activeLocationListener ?: return
+            activeLocationListener = null
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+            lm.removeUpdates(listener)
+        } catch (_: Exception) {}
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isForegroundActive = true
+        startForegroundLocationUpdates()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2002 && grantResults.any { it == android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+            startForegroundLocationUpdates()
+        }
+    }
+
     override fun onPause() {
+        isForegroundActive = false
+        stopForegroundLocationUpdates()
         super.onPause()
         try {
             CookieManager.getInstance().flush()
@@ -113,6 +214,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        isForegroundActive = false
+        stopForegroundLocationUpdates()
         super.onDestroy()
         networkCallback?.let {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -785,26 +888,77 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun warmUpLocation() {
+            try {
+                startForegroundLocationUpdates()
+            } catch (_: Exception) {}
+        }
+
+        @SuppressLint("MissingPermission")
+        @JavascriptInterface
         fun getLastLocation(): String {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
-                        checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        return ""
-                    }
+                if (!hasLocationPermission()) {
+                    return ""
                 }
-                val lm = getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager ?: return ""
-                val providers = lm.getProviders(true)
-                var bestLocation: android.location.Location? = null
+                val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return ""
+                val candidates = mutableListOf<Location>()
+                latestFreshLocation?.let { candidates.add(it) }
+                val providers = try { lm.getProviders(true) } catch (_: Exception) { emptyList<String>() }
                 for (provider in providers) {
-                    val l = lm.getLastKnownLocation(provider) ?: continue
-                    if (bestLocation == null || l.accuracy < bestLocation.accuracy) {
-                        bestLocation = l
+                    val loc = try { lm.getLastKnownLocation(provider) } catch (_: Exception) { null } ?: continue
+                    candidates.add(loc)
+                }
+
+                val validCandidates = mutableListOf<Pair<Location, Long>>()
+                for (loc in candidates) {
+                    val ageMs = locationAgeMs(loc)
+                    if (ageMs < 0L || ageMs > 45_000L) continue
+                    if (!loc.hasAccuracy() || loc.accuracy <= 0f || loc.accuracy > 150f) continue
+                    if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) continue
+                    if (loc.latitude == 0.0 && loc.longitude == 0.0) continue
+                    validCandidates.add(loc to ageMs)
+                }
+
+                validCandidates.sortBy { it.second }
+
+                var bestLocation: Location? = null
+                var bestAgeMs = Long.MAX_VALUE
+                for ((loc, ageMs) in validCandidates) {
+                    val currentBest = bestLocation
+                    if (currentBest == null) {
+                        bestLocation = loc
+                        bestAgeMs = ageMs
+                    } else {
+                        val ageDiff = abs(ageMs - bestAgeMs)
+                        val isBetter = if (ageDiff <= 10_000L) {
+                            loc.accuracy < currentBest.accuracy || (loc.accuracy == currentBest.accuracy && ageMs < bestAgeMs)
+                        } else {
+                            ageMs < bestAgeMs
+                        }
+                        if (isBetter) {
+                            bestLocation = loc
+                            bestAgeMs = ageMs
+                        }
                     }
                 }
+
                 if (bestLocation != null) {
-                    return "{\"lat\":${bestLocation.latitude},\"lng\":${bestLocation.longitude},\"accuracy\":${bestLocation.accuracy}}"
+                    val safeProvider = (bestLocation.provider ?: "unknown")
+                        .replace("\\", "\\\\")
+                        .replace("\"", "\\\"")
+                    return String.format(
+                        Locale.US,
+                        "{\"lat\":%.7f,\"lng\":%.7f,\"accuracy\":%.2f,\"ageMs\":%d,\"provider\":\"%s\"}",
+                        bestLocation.latitude,
+                        bestLocation.longitude,
+                        bestLocation.accuracy,
+                        bestAgeMs,
+                        safeProvider
+                    )
                 }
+
+                startForegroundLocationUpdates()
             } catch (_: Exception) {}
             return ""
         }

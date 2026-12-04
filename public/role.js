@@ -824,9 +824,9 @@ function renderSellerRouteControlBarHtml() {
     <div class="seller-route-bar" id="sellerRouteControlBar">
       <button type="button" class="btn" style="font-size:12.5px;padding:7px 12px;font-weight:700" onclick="sellerMyRoutes()">📅 Programar Rota</button>
       ${route && count ? (active
-        ? `<button type="button" class="seller-route-toggle-pill active" onclick="toggleSellerRouteMode(false)" title="Clique para desativar e voltar ao modo normal">🗺️ Rota: ${esc(dInfo.short)} (${count} ${count === 1 ? 'bairro' : 'bairros'}) · <u>Desativar</u></button>`
-        : `<button type="button" class="seller-route-toggle-pill" onclick="toggleSellerRouteMode(true)" title="Ativar filtro da sua rota programada">🗺️ Usar minha rota: ${esc(dInfo.short)} (${count} ${count === 1 ? 'bairro' : 'bairros'})</button>`
-      ) : `<span class="muted" style="font-size:12px">Modo normal ativo (filtro manual por bairro).</span>`}
+      ? `<button type="button" class="seller-route-toggle-pill active" onclick="toggleSellerRouteMode(false)" title="Clique para desativar e voltar ao modo normal">🗺️ Rota: ${esc(dInfo.short)} (${count} ${count === 1 ? 'bairro' : 'bairros'}) · <u>Desativar</u></button>`
+      : `<button type="button" class="seller-route-toggle-pill" onclick="toggleSellerRouteMode(true)" title="Ativar filtro da sua rota programada">🗺️ Usar minha rota: ${esc(dInfo.short)} (${count} ${count === 1 ? 'bairro' : 'bairros'})</button>`
+    ) : `<span class="muted" style="font-size:12px">Modo normal ativo (filtro manual por bairro).</span>`}
     </div>
   `;
 }
@@ -1371,10 +1371,10 @@ async function sellerMyRoutes() {
               <input id="sellerRouteBairroSearch" type="text" class="search" placeholder="🔍 Pesquisar bairro (sem precisar acento)..." oninput="filterSellerRouteBairros(this.value)" style="margin-bottom:8px">
               <div id="sellerRouteBairrosGrid" class="seller-route-bairros-grid">
                 ${allBairros.length ? allBairros.map(b => {
-                  const key = normSearch(b);
-                  const isSel = selectedSet.has(key);
-                  return `<label class="seller-route-bairro-chip ${isSel ? 'selected' : ''}" data-bsearch="${esc(key)}"><input type="checkbox" class="seller-route-bairro-cb" value="${esc(b)}" ${isSel ? 'checked' : ''} onchange="onSellerRouteBairroCheck(this)"> <span>${esc(b)}</span></label>`;
-                }).join('') : '<span class="muted">Nenhum bairro encontrado.</span>'}
+      const key = normSearch(b);
+      const isSel = selectedSet.has(key);
+      return `<label class="seller-route-bairro-chip ${isSel ? 'selected' : ''}" data-bsearch="${esc(key)}"><input type="checkbox" class="seller-route-bairro-cb" value="${esc(b)}" ${isSel ? 'checked' : ''} onchange="onSellerRouteBairroCheck(this)"> <span>${esc(b)}</span></label>`;
+    }).join('') : '<span class="muted">Nenhum bairro encontrado.</span>'}
               </div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2128,7 +2128,7 @@ async function sellerClearCartAndDraft() {
 
 async function sellerNewOrder(clientOrId) {
   captureSellerPortfolioState();
-  try { getSellerOrderLocation().catch(() => { }); } catch (_) { }
+  try { window.AndroidApp?.warmUpLocation?.(); } catch (_) { }
 
   try {
     let client = clientOrId;
@@ -2346,9 +2346,15 @@ async function getSellerOrderLocation() {
       const raw = window.AndroidApp.getLastLocation();
       if (raw) {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && Number.isFinite(parsed.lat) && Number.isFinite(parsed.lng)) {
-          window._currentSellerGeo = { lat: parsed.lat, lng: parsed.lng };
-          return window._currentSellerGeo;
+        if (
+          parsed &&
+          Number.isFinite(parsed.lat) &&
+          Number.isFinite(parsed.lng) &&
+          !(parsed.lat === 0 && parsed.lng === 0) &&
+          (parsed.ageMs == null || (Number.isFinite(parsed.ageMs) && parsed.ageMs >= 0 && parsed.ageMs <= 45000)) &&
+          (parsed.accuracy == null || (Number.isFinite(parsed.accuracy) && parsed.accuracy > 0 && parsed.accuracy <= 150))
+        ) {
+          return { lat: parsed.lat, lng: parsed.lng };
         }
       }
     }
@@ -2356,23 +2362,24 @@ async function getSellerOrderLocation() {
     console.warn('Native GPS fallback:', e);
   }
 
-  if (window._currentSellerGeo && Number.isFinite(window._currentSellerGeo.lat) && Number.isFinite(window._currentSellerGeo.lng)) {
-    return window._currentSellerGeo;
-  }
-
   if (typeof navigator !== 'undefined' && navigator.geolocation) {
     try {
       const pos = await new Promise((resolve, reject) => {
         navigator.geolocation.getCurrentPosition(resolve, reject, {
           enableHighAccuracy: true,
-          timeout: 3500,
-          maximumAge: 60000
+          timeout: 8000,
+          maximumAge: 0
         });
       });
-      if (pos && pos.coords) {
-        const geo = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        window._currentSellerGeo = geo;
-        return geo;
+      if (
+        pos &&
+        pos.coords &&
+        Number.isFinite(pos.coords.latitude) &&
+        Number.isFinite(pos.coords.longitude) &&
+        !(pos.coords.latitude === 0 && pos.coords.longitude === 0) &&
+        (!Number.isFinite(pos.coords.accuracy) || pos.coords.accuracy <= 150)
+      ) {
+        return { lat: pos.coords.latitude, lng: pos.coords.longitude };
       }
     } catch (err) {
       console.warn('GPS não obtido:', err.message);
