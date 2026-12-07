@@ -7066,8 +7066,8 @@ function renderWebExpedicaoTabHtml() {
           <button type="button" class="btn" id="btnWebExpClearSel" onclick="webExpClearSelection()" disabled>Limpar seleção</button>
           <button type="button" class="btn" id="btnWebExpLoadingPdf" onclick="webExpGenerateLoadingPdf()" disabled>📋 Gerar Lista de Carregamento (PDF)</button>
           <button type="button" class="btn" id="btnWebExpOrdersPdf" onclick="webExpGenerateOrdersPdf()" disabled>🖨️ Imprimir Pedidos Individuais (PDF)</button>
-          <button type="button" class="btn primary" id="btnWebExpMakeRoute" onclick="webExpOpenMakeRouteModal()" disabled>🚚 Criar Rota / Enviar p/ Motorista</button>
-          <button type="button" class="btn" id="btnWebExpCompleteDirect" style="background:#059669; border-color:#059669; color:#fff; font-weight:700" onclick="webExpCompleteDirect()" disabled>✓ Concluir Entrega Direta</button>
+          <button type="button" class="btn" id="btnWebExpMakeRoute" onclick="webExpOpenMakeRouteModal()" disabled>🚚 Criar Rota / Enviar p/ Motorista</button>
+          <button type="button" class="btn" id="btnWebExpCompleteDirect" onclick="webExpCompleteDirect()" disabled>✓ Concluir Entrega Direta</button>
         </div>
       </div>
     </div>
@@ -7179,4 +7179,3064 @@ async function webExpDownloadPdfChunked(url, pedidoIds, baseFilename, label) {
       method: 'POST',
       headers: {
         'x-request-id': reqId,
-        ...[truncated for diff preview]
+        'content-type': 'application/json',
+        ...(token ? { authorization: 'Bearer ' + token } : {})
+      },
+      body: JSON.stringify({ pedido_ids: chunks[i] })
+    });
+    if (!r.ok) {
+      let errMsg = `Erro ao gerar ${label} (lote ${i + 1}/${chunks.length}).`;
+      try { const j = await r.json(); if (j?.error) errMsg = j.error; } catch { }
+      throw new Error(errMsg);
+    }
+    const b = await r.blob();
+    const blobUrl = URL.createObjectURL(b);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = `${baseFilename}_lote_${i + 1}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); URL.revokeObjectURL(blobUrl); }, 2000);
+  }
+  toast(`✓ ${chunks.length} lote(s) de ${label} gerados com sucesso!`);
+}
+
+window.webExpGenerateLoadingPdf = async function () {
+  if (window._webExpActionLock) return;
+  const ids = [...(window._webExpSelectedIds || [])];
+  if (!ids.length) return toast('Selecione os pedidos para gerar a lista de carregamento.');
+  const execute = async (finalIds) => {
+    if (window._webExpActionLock) return;
+    const btn = document.getElementById('btnWebExpLoadingPdf');
+    window._webExpActionLock = true;
+    if (btn) btn.disabled = true;
+    try {
+      await webExpDownloadPdfChunked('/api/logistics/loading-list/pdf', finalIds, 'Lista_Carregamento_Web', 'Lista de Carregamento');
+    } catch (e) {
+      toast(e.message || 'Erro ao gerar PDF da lista de carregamento.', true);
+    } finally {
+      window._webExpActionLock = false;
+      updateWebExpSelectionBar();
+    }
+  };
+  if (typeof window.runWithPreExpeditionGuard === 'function') {
+    return window.runWithPreExpeditionGuard(ids, execute, { source: 'web_expedicao', actionLabel: 'Gerar Lista de Carregamento (PDF)' });
+  }
+  return execute(ids);
+};
+
+window.webExpGenerateOrdersPdf = async function () {
+  if (window._webExpActionLock) return;
+  const ids = [...(window._webExpSelectedIds || [])];
+  if (!ids.length) return toast('Selecione os pedidos para imprimir em PDF.');
+  const execute = async (finalIds) => {
+    if (window._webExpActionLock) return;
+    const btn = document.getElementById('btnWebExpOrdersPdf');
+    window._webExpActionLock = true;
+    if (btn) btn.disabled = true;
+    try {
+      await webExpDownloadPdfChunked('/api/logistics/loading-list/orders-pdf', finalIds, 'Pedidos_Loja_Online', 'Pedidos Individuais');
+    } catch (e) {
+      toast(e.message || 'Erro ao gerar PDF dos pedidos.', true);
+    } finally {
+      window._webExpActionLock = false;
+      updateWebExpSelectionBar();
+    }
+  };
+  if (typeof window.runWithPreExpeditionGuard === 'function') {
+    return window.runWithPreExpeditionGuard(ids, execute, { source: 'web_expedicao', actionLabel: 'Imprimir Pedidos Individuais (PDF)' });
+  }
+  return execute(ids);
+};
+
+window.webExpApproveSeparation = async function (pedidoIds, btnEl) {
+  if (window._webExpActionLock) return;
+  const ids = [...new Set((Array.isArray(pedidoIds) ? pedidoIds : []).map(x => String(x || '').trim()).filter(Boolean))];
+  if (!ids.length) return toast('Nenhum pedido elegível para aprovar.');
+  window._webExpActionLock = true;
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await logisticsApiJson('/api/logistics/orders/batch-approve-separation', {
+      method: 'POST',
+      body: JSON.stringify({ pedido_ids: ids })
+    });
+    const approvedCount = Array.isArray(res.approved_ids) ? res.approved_ids.length : 0;
+    const skippedCount = Array.isArray(res.skipped) ? res.skipped.length : 0;
+    if (skippedCount > 0 && approvedCount > 0) {
+      toast(`✓ ${ approvedCount } pedido(s) aprovado(s).${ skippedCount } pedido(s) já haviam sido movidos por outro operador.`);
+    } else if (skippedCount > 0 && approvedCount === 0) {
+      toast(`${ skippedCount } pedido(s) já haviam sido movidos por outro operador.`, true);
+    } else {
+      toast(`✓ ${ approvedCount } pedido(s) aprovado(s) para separação!`);
+    }
+    Realtime.emit('orders_changed', { ids: res.approved_ids || [], status: 'SEPARACAO' });
+    await renderDeliveryRoutesDashboardContent();
+  } catch (e) {
+    toast(e.message || 'Erro ao aprovar pedidos para separação.', true);
+    await renderDeliveryRoutesDashboardContent();
+  } finally {
+    window._webExpActionLock = false;
+    if (btnEl) btnEl.disabled = false;
+  }
+};
+
+window.webExpOpenMakeRouteModal = async function () {
+  if (window._webExpActionLock) return;
+  const ids = [...(window._webExpSelectedIds || [])];
+  if (!ids.length) return toast('Selecione os pedidos em separação para criar a rota.');
+
+  const execute = async (finalIds) => {
+    try {
+      const [driversReq, routesReq] = await Promise.all([
+        api('/api/users'),
+        api('/api/logistics/routes')
+      ]);
+      const allDrivers = (driversReq.items || []).filter(x => x.role === 'driver' && x.ativo === 1);
+      const busyDrivers = (routesReq.items || []).filter(r => r.status !== 'CONCLUIDA').map(r => r.motorista_id);
+      const availableDrivers = allDrivers.filter(d => !busyDrivers.includes(d.id));
+
+      modal('🚚 Criar Rota & Enviar para Motorista (Loja Online)', `
+        <form id="webExpGenerateRouteForm" class="form">
+          <div class="field" style="grid-column:1/-1">
+            <label>Motorista Responsável (disponível)</label>
+            <select name="motorista_id" required>
+              ${availableDrivers.length ? availableDrivers.map(d => `<option value="${esc(d.id)}">👤 ${esc(d.nome)} (${esc(d.email)})</option>`).join('') : '<option value="" disabled selected>Nenhum motorista disponível no momento</option>'}
+            </select>
+          </div>
+          <div class="field" style="grid-column:1/-1">
+            <p>Você selecionou <strong>${finalIds.length}</strong> pedido(s) da Loja Online para envio ao motorista.</p>
+            <p class="muted" style="margin-top:4px">A rota será integrada automaticamente ao painel do motorista (<code>motorista.html</code>) com roteirização OpenStreetMap.</p>
+          </div>
+          <div class="actions" style="grid-column:1/-1">
+            <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+            <button type="submit" class="btn primary" id="btnWebExpConfirmRoute" ${!availableDrivers.length ? 'disabled' : ''}>Confirmar e Iniciar Rota</button>
+          </div>
+        </form>
+      `);
+
+      $('#webExpGenerateRouteForm').onsubmit = async e => {
+        e.preventDefault();
+        if (window._webExpActionLock) return;
+        const submitBtn = document.getElementById('btnWebExpConfirmRoute');
+        window._webExpActionLock = true;
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+          const motoristaId = new FormData(e.currentTarget).get('motorista_id');
+          toast('Gerando rota logística e calculando itinerário...');
+          await logisticsApiJson('/api/logistics/routes', {
+            method: 'POST',
+            body: JSON.stringify({ motorista_id: motoristaId, pedido_ids: finalIds })
+          });
+          closeModal();
+          finalIds.forEach(id => window._webExpSelectedIds?.delete(id));
+          toast('✓ Rota criada e enviada ao motorista com sucesso!');
+          Realtime.emit('routes_changed', { ids: finalIds });
+          Realtime.emit('orders_changed', { ids: finalIds, status: 'ROTA' });
+          await renderDeliveryRoutesDashboardContent();
+        } catch (err) {
+          if (err.status === 409) {
+            const conflictIds = Array.isArray(err.data?.conflict_ids) ? err.data.conflict_ids : [];
+            conflictIds.forEach(cid => window._webExpSelectedIds?.delete(String(cid)));
+            closeModal();
+            const msg = conflictIds.length
+              ? `${ conflictIds.length } pedido(s) já haviam sido movidos por outro operador ou não puderam entrar em rota. (${ err.message })`
+              : (err.message || 'Conflito ao criar rota: pedidos alterados por outro operador.');
+            toast(msg, true);
+            await renderDeliveryRoutesDashboardContent();
+          } else {
+            toast(err.message || 'Erro ao criar rota.', true);
+          }
+        } finally {
+          window._webExpActionLock = false;
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      };
+    } catch (e) {
+      toast(e.message || 'Erro ao carregar motoristas disponíveis.', true);
+    }
+  };
+
+  if (typeof window.runWithPreExpeditionGuard === 'function') {
+    return window.runWithPreExpeditionGuard(ids, execute, { source: 'web_expedicao', actionLabel: 'Criar Rota / Enviar p/ Motorista' });
+  }
+  return execute(ids);
+};
+
+window.webExpCompleteDirect = async function () {
+  if (window._webExpActionLock) return;
+  const ids = [...(window._webExpSelectedIds || [])];
+  if (!ids.length) return toast('Selecione os pedidos que deseja concluir diretamente.');
+  if (!confirm(`Confirmar conclusão direta de ${ ids.length } pedido(s) selecionado(s) ?\n\n• As mercadorias serão baixadas definitivamente do estoque.\n• Os pedidos passarão para CONCLUÍDO sem criar rota de motorista.`)) {
+    return;
+  }
+  const btn = document.getElementById('btnWebExpCompleteDirect');
+  window._webExpActionLock = true;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await logisticsApiJson('/api/logistics/orders/complete-direct', {
+      method: 'POST',
+      body: JSON.stringify({ pedido_ids: ids })
+    });
+    ids.forEach(id => window._webExpSelectedIds?.delete(id));
+    toast(`✓ ${ res.concluidos || ids.length } pedido(s) concluído(s) diretamente!`);
+    Realtime.emit('orders_changed', { ids, status: 'CONCLUIDO' });
+    Realtime.emit('stock_changed');
+    Realtime.emit('dashboard_changed');
+    await renderDeliveryRoutesDashboardContent();
+  } catch (e) {
+    toast(e.message || 'Erro ao concluir pedidos.', true);
+    await renderDeliveryRoutesDashboardContent();
+  } finally {
+    window._webExpActionLock = false;
+    updateWebExpSelectionBar();
+  }
+};
+
+window.webExpCompletePickup = async function (pedidoId, numero, btnEl) {
+  if (window._webExpActionLock) return;
+  if (!confirm(`Confirmar que o cliente retirou o pedido ${ numero } na loja física ?\n\n• O estoque reservado será baixado definitivamente.\n• O pedido será marcado como CONCLUÍDO.`)) {
+    return;
+  }
+  window._webExpActionLock = true;
+  if (btnEl) btnEl.disabled = true;
+  try {
+    await logisticsApiJson('/api/logistics/orders/complete-direct', {
+      method: 'POST',
+      body: JSON.stringify({ pedido_ids: [pedidoId] })
+    });
+    toast(`✓ Retirada do pedido ${ numero } confirmada!`);
+    Realtime.emit('orders_changed', { ids: [pedidoId], status: 'CONCLUIDO' });
+    Realtime.emit('stock_changed');
+    Realtime.emit('dashboard_changed');
+    await renderDeliveryRoutesDashboardContent();
+  } catch (e) {
+    toast(e.message || 'Erro ao confirmar retirada.', true);
+    await renderDeliveryRoutesDashboardContent();
+  } finally {
+    window._webExpActionLock = false;
+    if (btnEl) btnEl.disabled = false;
+  }
+};
+
+window.openWebRescheduleModal = function (pedidoOrId) {
+  const pedido = (typeof pedidoOrId === 'string') ? window._webExpOrdersById?.[pedidoOrId] : pedidoOrId;
+  if (!pedido) return toast('Pedido não encontrado para reagendamento.', true);
+  const hoje = window._webExpData?.hoje_brasilia || getLogisticsBrasiliaTodayIso();
+  const defaultDate = (pedido.previsao_entrega_data && pedido.previsao_entrega_data >= hoje) ? pedido.previsao_entrega_data : hoje;
+  const currentForecastTxt = pedido.previsao_entrega_data
+    ? `${ formatIsoDateBR(pedido.previsao_entrega_data) } (${ getIsoWeekdayNameBR(pedido.previsao_entrega_data) })`
+    : 'Sem data definida (Legado)';
+
+  modal(`📅 Reagendar Data Prevista — ${esc(pedido.numero)}`, `
+      <form id="webRescheduleForm" class="form">
+      <div class="field" style="grid-column:1/-1">
+        <div class="card" style="background:#f8fafc; border:1px solid #dce4ef">
+          <div><strong>${esc(pedido.cliente_nome || 'Cliente')}</strong> · 📍 ${esc(pedido.bairro || 'Sem bairro')}</div>
+          <div class="muted" style="margin-top:4px">Previsão atual: <strong>${esc(currentForecastTxt)}</strong></div>
+        </div>
+      </div>
+      <div class="field" style="grid-column:1/-1">
+        <label for="webRescheduleDate">Nova data prevista</label>
+        <input type="date" id="webRescheduleDate" name="nova_data" min="${esc(hoje)}" value="${esc(defaultDate)}" required>
+      </div>
+      <div class="field" style="grid-column:1/-1">
+        <label for="webRescheduleReason">Motivo do reagendamento (obrigatório, mínimo 5 caracteres)</label>
+        <textarea id="webRescheduleReason" name="motivo" rows="3" minlength="5" maxlength="500" required placeholder="Ex.: Cliente solicitou entrega para o próximo dia da rota do bairro..."></textarea>
+      </div>
+      <div class="actions" style="grid-column:1/-1">
+        <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn primary" id="btnWebRescheduleSubmit">Salvar Nova Data</button>
+      </div>
+    </form>
+      `);
+
+  $('#webRescheduleForm').onsubmit = async e => {
+    e.preventDefault();
+    if (window._webExpActionLock) return;
+    const fd = new FormData(e.currentTarget);
+    const nova_data = String(fd.get('nova_data') || '').trim();
+    const motivo = String(fd.get('motivo') || '').trim();
+    if (motivo.length < 5) {
+      return toast('Informe um motivo com pelo menos 5 caracteres.', true);
+    }
+    const submitBtn = document.getElementById('btnWebRescheduleSubmit');
+    window._webExpActionLock = true;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await logisticsApiJson(`/api/logistics/orders/${encodeURIComponent(pedido.id)}/reschedule-forecast`, {
+    method: 'POST',
+      body: JSON.stringify({ nova_data, motivo })
+  });
+  closeModal();
+  toast(`✓ Previsão do pedido ${pedido.numero} atualizada para ${formatIsoDateBR(nova_data)}!`);
+  Realtime.emit('orders_changed', { ids: [pedido.id], action: 'RESCHEDULE_WEB_FORECAST' });
+  await renderDeliveryRoutesDashboardContent();
+} catch (err) {
+  if (err.status === 409) {
+    closeModal();
+    toast(err.message || 'Este pedido já entrou em rota ou teve o status alterado por outro operador.', true);
+    await renderDeliveryRoutesDashboardContent();
+  } else {
+    toast(err.message || 'Erro ao reagendar previsão do pedido.', true);
+  }
+} finally {
+  window._webExpActionLock = false;
+  if (submitBtn) submitBtn.disabled = false;
+}
+  };
+};
+
+window.openWebClientAddressModal = async function (pedidoOrId) {
+  const pedido = (typeof pedidoOrId === 'string') ? window._webExpOrdersById?.[pedidoOrId] : pedidoOrId;
+  if (!pedido || !pedido.cliente_id) return toast('Cliente não encontrado para edição.', true);
+  const baseBairros = window._cityBairrosList || [];
+  const curBairro = String(pedido.bairro || '').trim();
+  const cityBairros = (curBairro && !baseBairros.some(b => b.toLowerCase() === curBairro.toLowerCase()))
+    ? [curBairro, ...baseBairros]
+    : baseBairros;
+
+  modal(`✏️ Editar Endereço — ${esc(pedido.cliente_nome || 'Cliente')}`, `
+    <form id="webClientAddressForm" class="form">
+      <div class="field" style="grid-column:1/-1">
+        <label for="webClientAddrInput">Endereço completo (rua, número, complemento)</label>
+        <input type="text" id="webClientAddrInput" name="endereco" required maxlength="240" value="${esc(pedido.endereco || '')}">
+      </div>
+      <div class="field" style="grid-column:1/-1">
+        <label for="webClientBairroSelect">Bairro (Governador Valadares - MG)</label>
+        <select id="webClientBairroSelect" name="bairro" class="field-input" required>
+          <option value="" disabled ${!curBairro ? 'selected' : ''}>Selecione o bairro...</option>
+          ${cityBairros.map(b => `<option value="${esc(b)}" ${curBairro.toLowerCase() === b.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field" style="grid-column:1/-1">
+        <label for="webClientPhoneInput">Telefone / WhatsApp</label>
+        <input type="text" id="webClientPhoneInput" name="telefone" maxlength="40" value="${esc(pedido.telefone || '')}">
+      </div>
+      <div class="actions" style="grid-column:1/-1">
+        <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+        <button type="submit" class="btn primary" id="btnWebClientAddrSave">Salvar Endereço</button>
+      </div>
+    </form>
+  `);
+
+  $('#webClientAddressForm').onsubmit = async e => {
+    e.preventDefault();
+    if (window._webExpActionLock) return;
+    const fd = new FormData(e.currentTarget);
+    const endereco = String(fd.get('endereco') || '').trim();
+    const bairro = String(fd.get('bairro') || '').trim();
+    const telefone = String(fd.get('telefone') || '').trim();
+    if (!endereco) return toast('Informe o endereço completo.', true);
+    const submitBtn = document.getElementById('btnWebClientAddrSave');
+    window._webExpActionLock = true;
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await logisticsApiJson(`/api/clients/${encodeURIComponent(pedido.cliente_id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ endereco, bairro, telefone })
+      });
+      closeModal();
+      toast('✓ Endereço do cliente atualizado!');
+      Realtime.emit('clients_changed', { id: pedido.cliente_id });
+      await renderDeliveryRoutesDashboardContent();
+    } catch (err) {
+      toast(err.message || 'Erro ao atualizar endereço do cliente.', true);
+    } finally {
+      window._webExpActionLock = false;
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  };
+};
+
+// ============================================================================
+// MOTOR PROATIVO DE ALERTA EM POP-UP & GUARDA PRÉ-EXPEDIÇÃO (LOJA ONLINE)
+// ============================================================================
+
+function getWebReviewBrasiliaClock() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date());
+    const map = {};
+    parts.forEach(p => { map[p.type] = p.value; });
+    const hh = map.hour === '24' ? '00' : String(map.hour || '00').padStart(2, '0');
+    const mm = String(map.minute || '00').padStart(2, '0');
+    return {
+      isoDate: `${map.year}-${map.month}-${map.day}`,
+      hhmm: `${hh}:${mm}`,
+      weekdayShort: map.weekday || ''
+    };
+  } catch (_) {
+    const now = new Date();
+    return {
+      isoDate: now.toISOString().slice(0, 10),
+      hhmm: now.toTimeString().slice(0, 5),
+      weekdayShort: ''
+    };
+  }
+}
+
+function getWebReviewSnooze() {
+  try {
+    const raw = sessionStorage.getItem('xv_web_review_snooze');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch (_) { }
+  return window._webReviewSnoozeMem || null;
+}
+
+function setWebReviewSnooze(untilMs, fingerprint) {
+  const payload = { until: Number(untilMs), fingerprint: String(fingerprint || '') };
+  window._webReviewSnoozeMem = payload;
+  try {
+    sessionStorage.setItem('xv_web_review_snooze', JSON.stringify(payload));
+  } catch (_) { }
+}
+
+function isTowerOperatorBusyForReviewPopup() {
+  if (document.querySelector('#modal, #xvPdfModal, #imagePositionerModal, #profitFullscreenDashboard, #webPreExpeditionGuardModal')) {
+    return true;
+  }
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) {
+    return true;
+  }
+  return false;
+}
+
+window.removeWebReviewBanner = function () {
+  document.querySelectorAll('#webReviewAlertBanner').forEach(el => el.remove());
+};
+
+window.closeWebReviewAlertModal = function (opts = {}) {
+  document.querySelectorAll('#webReviewAlertModal').forEach(el => el.remove());
+  if (opts.keepBanner && window._webReviewLastAlertData && window._webReviewLastAlertData.count > 0 && !window._webReviewLastAlertData.suppressed_by_holiday && window._webReviewLastAlertData.alert_enabled !== false) {
+    renderWebReviewBanner(window._webReviewLastAlertData);
+  }
+};
+
+window.closeWebPreExpeditionGuardModal = function () {
+  document.querySelectorAll('#webPreExpeditionGuardModal').forEach(el => el.remove());
+};
+
+function renderWebReviewBanner(res) {
+  const count = Number(res?.count || 0);
+  if (count <= 0) {
+    window.removeWebReviewBanner();
+    return;
+  }
+  const mainEl = document.querySelector('main.main');
+  const topbarEl = mainEl?.querySelector('.topbar');
+  const viewEl = mainEl?.querySelector('#view');
+  if (!mainEl || !topbarEl) return;
+
+  const existing = document.querySelectorAll('#webReviewAlertBanner');
+  let banner = existing[0] || null;
+  for (let i = 1; i < existing.length; i++) existing[i].remove();
+
+  if (!banner) {
+    banner = document.createElement('button');
+    banner.type = 'button';
+    banner.id = 'webReviewAlertBanner';
+    banner.className = 'web-review-banner';
+    banner.setAttribute('aria-live', 'polite');
+    banner.onclick = () => {
+      if (window._webReviewLastAlertData) {
+        window.openWebReviewAlertModal(window._webReviewLastAlertData);
+      } else {
+        window.checkWebDeliveryReviewAlerts({ source: 'banner', forceIgnoreSnooze: true, ignoreBusyForRefresh: true });
+      }
+    };
+    if (viewEl && viewEl.parentNode === mainEl) {
+      mainEl.insertBefore(banner, viewEl);
+    } else {
+      topbarEl.insertAdjacentElement('afterend', banner);
+    }
+  }
+
+  banner.textContent = `⚠ ${count} pedido(s) da Loja Online previsto(s) para hoje aguardam revisão — Clique para revisar`;
+}
+
+function buildWebReviewModalInnerHtml(res) {
+  const items = Array.isArray(res?.items) ? res.items : [];
+  window._webReviewItemsById = new Map(items.map(it => [String(it.id), it]));
+
+  const rowsHtml = items.map(item => {
+    const isPending = item.status === 'PENDENTE';
+    const stageBadge = isPending
+      ? '<span class="badge web-review-status-pill is-pending">Aguardando Triagem</span>'
+      : '<span class="badge web-review-status-pill is-separacao">Aguardando Seleção/Expedição</span>';
+    const createdTime = item.created_at ? formatBrasiliaTime(item.created_at) : '-';
+    return `
+      <div class="web-review-modal-item" data-order-id="${esc(item.id)}">
+        <div class="web-review-item-info">
+          <div class="web-review-item-head">
+            <strong class="web-review-item-num">${esc(item.numero)}</strong>
+            ${stageBadge}
+          </div>
+          <div class="web-review-item-meta">
+            <strong>${esc(item.cliente_nome || 'Cliente')}</strong> · 📍 ${esc(item.bairro || 'Sem bairro')}
+          </div>
+          <div class="web-review-item-meta is-muted">
+            🕒 Horário do pedido: <strong>${esc(createdTime)}</strong>
+          </div>
+        </div>
+        <div class="web-review-item-actions">
+          ${isPending ? `<button type="button" class="btn primary web-review-btn-approve" onclick="webReviewApproveSingle('${esc(item.id)}', this)">✓ Aprovar Triagem</button>` : ''}
+          <button type="button" class="btn web-review-btn-reschedule" onclick="webReviewRescheduleSingle('${esc(item.id)}')">📅 Reagendar Previsão</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="web-review-modal-panel" role="dialog" aria-modal="true" aria-labelledby="webReviewModalTitle">
+      <div class="web-review-modal-head">
+        <div>
+          <h2 id="webReviewModalTitle">Revisão Prioritária — Entregas da Loja Online Previstas para Hoje</h2>
+          <p class="web-review-modal-subtitle">Os pedidos abaixo estão com entrega prevista para hoje e ainda não entraram na separação ou expedição.</p>
+        </div>
+        <button type="button" class="btn web-review-modal-close" aria-label="Fechar" onclick="closeWebReviewAlertModal({ keepBanner: true })">×</button>
+      </div>
+      <div class="web-review-modal-body">
+        ${rowsHtml}
+      </div>
+      <div class="web-review-modal-footer">
+        <button type="button" class="btn web-review-btn-snooze" onclick="webReviewSnooze15Min()">Lembrar em 15 min</button>
+        <button type="button" class="btn primary web-review-btn-go" onclick="webReviewGoToExpedition()">Ir para Expedição Loja Online (Revisar Agora)</button>
+      </div>
+    </div>
+  `;
+}
+
+window.openWebReviewAlertModal = function (res) {
+  const data = res || window._webReviewLastAlertData;
+  if (!data || !Array.isArray(data.items) || data.items.length === 0) {
+    window.closeWebReviewAlertModal();
+    window.removeWebReviewBanner();
+    return;
+  }
+
+  window._webReviewLastAlertData = data;
+  window.removeWebReviewBanner();
+
+  const existing = document.querySelectorAll('#webReviewAlertModal');
+  let modalEl = existing[0] || null;
+  for (let i = 1; i < existing.length; i++) existing[i].remove();
+
+  if (!modalEl) {
+    modalEl = document.createElement('div');
+    modalEl.id = 'webReviewAlertModal';
+    modalEl.className = 'web-review-modal-backdrop';
+    modalEl.onclick = (e) => {
+      if (e.target === modalEl) window.closeWebReviewAlertModal({ keepBanner: true });
+    };
+    document.body.appendChild(modalEl);
+  }
+  modalEl.innerHTML = buildWebReviewModalInnerHtml(data);
+};
+
+window.webReviewApproveSingle = async function (orderId, btnEl) {
+  if (window._webReviewModalActionLock) return;
+  const oid = String(orderId || '').trim();
+  if (!oid) return;
+  window._webReviewModalActionLock = true;
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await logisticsApiJson('/api/logistics/orders/batch-approve-separation', {
+      method: 'POST',
+      body: JSON.stringify({ pedido_ids: [oid] })
+    });
+    const approvedCount = Array.isArray(res.approved_ids) ? res.approved_ids.length : 0;
+    if (approvedCount > 0) {
+      toast('✓ Pedido aprovado na triagem e enviado para separação!');
+    } else {
+      const reason = res.skipped?.[0]?.reason || 'Pedido já atualizado por outro operador.';
+      toast(reason);
+    }
+    Realtime.emit('orders_changed', { ids: res.approved_ids || [oid], status: 'SEPARACAO' });
+    if (document.getElementById('deliveryRoutesDashboard')?.style.display === 'block' && typeof window.renderDeliveryRoutesDashboardContent === 'function') {
+      await window.renderDeliveryRoutesDashboardContent({ silent: true });
+    }
+    await window.checkWebDeliveryReviewAlerts({ source: 'modal_revalidate', forceIgnoreSnooze: true, ignoreBusyForRefresh: true });
+  } catch (e) {
+    toast(e.message || 'Erro ao aprovar triagem do pedido.', true);
+  } finally {
+    window._webReviewModalActionLock = false;
+    if (btnEl) btnEl.disabled = false;
+  }
+};
+
+window.webReviewRescheduleSingle = function (orderId) {
+  const item = window._webReviewItemsById?.get(String(orderId));
+  if (!item) return toast('Pedido não encontrado para reagendamento.', true);
+  window.closeWebReviewAlertModal({ keepBanner: true });
+  if (typeof window.openWebRescheduleModal === 'function') {
+    window.openWebRescheduleModal(item);
+  }
+};
+
+window.webReviewGoToExpedition = async function () {
+  window.closeWebReviewAlertModal();
+  window.removeWebReviewBanner();
+  const appEl = document.querySelector('.app');
+  if (appEl) appEl.classList.add('view-open');
+  await show('logistics');
+  if (typeof window.openDeliveryRoutesDashboard === 'function') {
+    await window.openDeliveryRoutesDashboard('web_expedicao');
+  }
+};
+
+window.webReviewSnooze15Min = function () {
+  const fp = window._webReviewLastAlertData?.fingerprint || '';
+  setWebReviewSnooze(Date.now() + 15 * 60 * 1000, fp);
+  window.closeWebReviewAlertModal({ keepBanner: true });
+  toast('Alerta pausado por 15 minutos.');
+};
+
+function syncWebReviewIntervalTimer(intervalMinRaw) {
+  const safeMin = Math.max(1, Math.min(1440, Number(intervalMinRaw) || 15));
+  const nextMs = safeMin * 60 * 1000;
+  if (window._webReviewIntervalMs === nextMs && window._webReviewIntervalTimer) return;
+  clearInterval(window._webReviewIntervalTimer);
+  window._webReviewIntervalMs = nextMs;
+  window._webReviewIntervalTimer = setInterval(() => {
+    window.checkWebDeliveryReviewAlerts({ source: 'interval' });
+  }, nextMs);
+}
+
+window.checkWebDeliveryReviewAlerts = async function (opts = {}) {
+  if (!token || me?.role !== 'admin') return;
+  if (!document.querySelector('main.main')) return;
+  if (window._webReviewChecking) return;
+
+  window._webReviewChecking = true;
+  try {
+    const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    const r = await fetch(API + '/api/logistics/web-review-alerts', {
+      method: 'GET',
+      headers: {
+        'x-request-id': reqId,
+        'content-type': 'application/json',
+        authorization: 'Bearer ' + token
+      }
+    });
+    if (!r.ok) return;
+    const res = await r.json().catch(() => null);
+    if (!token || me?.role !== 'admin') return;
+    if (!res) return;
+
+    window._webReviewLastMeta = {
+      hoje_brasilia: res.hoje_brasilia || null,
+      alert_time_today: res.alert_time_today || null,
+      alert_enabled: res.alert_enabled !== false
+    };
+    syncWebReviewIntervalTimer(res.interval_min);
+
+    if (res.alert_enabled === false || Number(res.count || 0) === 0 || res.suppressed_by_holiday === true) {
+      window._webReviewLastAlertData = null;
+      window.removeWebReviewBanner();
+      window.closeWebReviewAlertModal();
+      return;
+    }
+
+    window._webReviewLastAlertData = res;
+    const snooze = getWebReviewSnooze();
+    const isSnoozed = Boolean(
+      !opts.forceIgnoreSnooze
+      && snooze
+      && Date.now() < Number(snooze.until || 0)
+      && String(snooze.fingerprint || '') === String(res.fingerprint || '')
+    );
+
+    const modalOpen = Boolean(document.getElementById('webReviewAlertModal'));
+    if (modalOpen) {
+      window.openWebReviewAlertModal(res);
+      return;
+    }
+
+    const busy = !opts.ignoreBusyForRefresh && isTowerOperatorBusyForReviewPopup();
+    if (isSnoozed || busy) {
+      renderWebReviewBanner(res);
+      return;
+    }
+
+    window.removeWebReviewBanner();
+    window.openWebReviewAlertModal(res);
+  } catch (_) {
+    // Silencioso em polling de fundo para não interromper o operador
+  } finally {
+    window._webReviewChecking = false;
+  }
+};
+
+window.cleanupWebDeliveryReviewMonitor = function () {
+  clearTimeout(window._webReviewInitTimer);
+  window._webReviewInitTimer = null;
+  clearTimeout(window._webReviewSseTimer);
+  window._webReviewSseTimer = null;
+  clearInterval(window._webReviewIntervalTimer);
+  window._webReviewIntervalTimer = null;
+  window._webReviewIntervalMs = null;
+  clearInterval(window._webReviewReinforceTimer);
+  window._webReviewReinforceTimer = null;
+  window._webReviewChecking = false;
+  window._webReviewModalActionLock = false;
+  window._webReviewLastAlertData = null;
+  window._webReviewLastMeta = null;
+  window._webReviewItemsById = null;
+  window.removeWebReviewBanner();
+  window.closeWebReviewAlertModal();
+  window.closeWebPreExpeditionGuardModal();
+};
+
+window.startWebDeliveryReviewMonitor = function () {
+  window.cleanupWebDeliveryReviewMonitor();
+  if (!token || me?.role !== 'admin') return;
+
+  // Gatilho 1: 3 segundos após autenticação/renderização inicial da Torre
+  window._webReviewInitTimer = setTimeout(() => {
+    window.checkWebDeliveryReviewAlerts({ source: 'init' });
+  }, 3000);
+
+  // Gatilho 3: Intervalo periódico (padrão 15 min, ajustado por res.interval_min)
+  syncWebReviewIntervalTimer(15);
+
+  // Gatilho 4: Verificador leve a cada 60s para o horário de reforço do dia
+  window._webReviewReinforceTimer = setInterval(() => {
+    if (!token || me?.role !== 'admin') return;
+    const clk = getWebReviewBrasiliaClock();
+    const todayIso = window._webReviewLastMeta?.hoje_brasilia || clk.isoDate;
+    const targetTime = window._webReviewLastMeta?.alert_time_today || (clk.weekdayShort === 'Sat' ? '10:30' : '11:30');
+    if (window._webReviewReinforcedDate === todayIso) return;
+    if (clk.hhmm >= targetTime) {
+      window._webReviewReinforcedDate = todayIso;
+      window.checkWebDeliveryReviewAlerts({ source: 'reinforcement', forceIgnoreSnooze: false });
+    }
+  }, 60 * 1000);
+};
+
+window.hasWebOrderInSelection = function (ids) {
+  const idSet = new Set((ids || []).map(x => String(x || '').trim()).filter(Boolean));
+  if (!idSet.size) return false;
+  const groups = Array.isArray(window._logisticsGroups) ? window._logisticsGroups : [];
+  for (const grp of groups) {
+    for (const sg of (grp.subgrupos || [])) {
+      for (const p of (sg.pedidos || [])) {
+        if (idSet.has(String(p.id)) && (grp.grupo === 'WEB' || p.origem === 'WEB')) {
+          return true;
+        }
+      }
+    }
+  }
+  const webOrdersMap = window._webExpOrdersById || {};
+  for (const id of idSet) {
+    if (webOrdersMap[id]) return true;
+  }
+  return false;
+};
+
+async function fetchWebReviewAlertsWithTimeout(timeoutMs = 2500) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  try {
+    const r = await fetch(API + '/api/logistics/web-review-alerts', {
+      method: 'GET',
+      headers: {
+        'x-request-id': reqId,
+        'content-type': 'application/json',
+        ...(token ? { authorization: 'Bearer ' + token } : {})
+      },
+      ...(controller ? { signal: controller.signal } : {})
+    });
+    if (!r.ok) {
+      throw new Error(`HTTP ${r.status}`);
+    }
+    return await r.json();
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function syncIncludedSeparacaoOrdersInDom(mergedIds, addedIds) {
+  const addSet = new Set((addedIds || []).map(x => String(x)));
+  if (window._webExpSelectedIds instanceof Set) {
+    addSet.forEach(id => window._webExpSelectedIds.add(id));
+  }
+  addSet.forEach(id => {
+    document.querySelectorAll(`.web-exp-order-cb[value="${CSS.escape(id)}"]`).forEach(cb => {
+      cb.checked = true;
+      const card = cb.closest('.web-exp-order-card');
+      if (card) card.classList.add('is-selected');
+    });
+    document.querySelectorAll(`.routeOrder[value="${CSS.escape(id)}"], .load-order[value="${CSS.escape(id)}"]`).forEach(cb => {
+      cb.checked = true;
+    });
+  });
+  if (typeof window.updateWebExpSelectionBar === 'function' && document.getElementById('webExpActionBar')) {
+    window.updateWebExpSelectionBar();
+  }
+  if (typeof window.updateDelivSelectionCounter === 'function' && document.getElementById('delivSelectedCount')) {
+    window.updateDelivSelectionCounter();
+  }
+}
+
+function openWebPreExpeditionGuardModal({ selectedIds, missedSeparacao, missedPendentes, proceedCallback }) {
+  window.closeWebPreExpeditionGuardModal();
+  const missedAll = [...missedSeparacao, ...missedPendentes];
+
+  const listHtml = missedAll.map(it => {
+    const isPending = it.status === 'PENDENTE';
+    const stageBadge = isPending
+      ? '<span class="badge web-review-status-pill is-pending">Aguardando Triagem</span>'
+      : '<span class="badge web-review-status-pill is-separacao">Aguardando Seleção/Expedição</span>';
+    return `
+      <div class="web-pre-guard-item">
+        <div class="web-review-item-head">
+          <strong class="web-review-item-num">${esc(it.numero)}</strong>
+          ${stageBadge}
+        </div>
+        <div class="web-review-item-meta">
+          <strong>${esc(it.cliente_nome || 'Cliente')}</strong> · 📍 ${esc(it.bairro || 'Sem bairro')}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const modalEl = document.createElement('div');
+  modalEl.id = 'webPreExpeditionGuardModal';
+  modalEl.className = 'web-pre-guard-backdrop';
+  modalEl.onclick = (e) => {
+    if (e.target === modalEl) window.closeWebPreExpeditionGuardModal();
+  };
+  modalEl.innerHTML = `
+    <div class="web-pre-guard-panel" role="dialog" aria-modal="true" aria-labelledby="webPreGuardTitle">
+      <div class="web-pre-guard-head">
+        <div>
+          <h2 id="webPreGuardTitle">Conferência Pré-Expedição — Pedidos da Loja Online Previstos para Hoje</h2>
+          <p class="web-pre-guard-subtitle">Identificamos ${missedAll.length} pedido(s) da Loja Online com entrega prevista para hoje que ficaram fora desta seleção.</p>
+        </div>
+        <button type="button" class="btn web-review-modal-close" aria-label="Fechar" onclick="closeWebPreExpeditionGuardModal()">×</button>
+      </div>
+      <div class="web-pre-guard-body">
+        ${listHtml}
+      </div>
+      <div class="web-pre-guard-footer">
+        ${missedSeparacao.length > 0 ? `<button type="button" class="btn primary" id="btnWebGuardIncludeSep">Incluir pedidos em separação na lista agora</button>` : ''}
+        ${missedPendentes.length > 0 ? `<button type="button" class="btn web-pre-guard-btn-triage" id="btnWebGuardGoTriage">Ir revisar pedidos em triagem</button>` : ''}
+        <button type="button" class="btn web-pre-guard-btn-proceed" id="btnWebGuardProceedAnyway">Prosseguir mesmo assim (confirmado)</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modalEl);
+
+  const btnInclude = document.getElementById('btnWebGuardIncludeSep');
+  if (btnInclude) {
+    btnInclude.onclick = async () => {
+      const addedIds = missedSeparacao.map(it => String(it.id));
+      const mergedIds = [...new Set([...selectedIds, ...addedIds])];
+      syncIncludedSeparacaoOrdersInDom(mergedIds, addedIds);
+      window.closeWebPreExpeditionGuardModal();
+      await proceedCallback(mergedIds);
+    };
+  }
+
+  const btnTriage = document.getElementById('btnWebGuardGoTriage');
+  if (btnTriage) {
+    btnTriage.onclick = async () => {
+      window.closeWebPreExpeditionGuardModal();
+      const appEl = document.querySelector('.app');
+      if (appEl) appEl.classList.add('view-open');
+      if (document.getElementById('deliveryRoutesDashboard')?.style.display === 'block') {
+        await window.openDeliveryRoutesDashboard('web_expedicao');
+      } else {
+        await show('logistics');
+        if (typeof window.openDeliveryRoutesDashboard === 'function') {
+          await window.openDeliveryRoutesDashboard('web_expedicao');
+        }
+      }
+      const triagePanel = document.querySelector('#webExpedicaoTabRoot .panel');
+      if (triagePanel && typeof triagePanel.scrollIntoView === 'function') {
+        triagePanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+  }
+
+  const btnProceed = document.getElementById('btnWebGuardProceedAnyway');
+  if (btnProceed) {
+    btnProceed.onclick = async () => {
+      window.closeWebPreExpeditionGuardModal();
+      await proceedCallback(selectedIds);
+    };
+  }
+}
+
+window.runWithPreExpeditionGuard = async function (selectedIds, proceedCallback, options = {}) {
+  const normalizedIds = [...new Set((selectedIds || []).map(x => String(x || '').trim()).filter(Boolean))];
+  if (typeof proceedCallback !== 'function') return;
+  if (window._webPreGuardChecking) return;
+
+  window._webPreGuardChecking = true;
+  let res = null;
+  try {
+    res = await fetchWebReviewAlertsWithTimeout(2500);
+  } catch (_) {
+    window._webPreGuardChecking = false;
+    toast('Não foi possível verificar pendências da Loja Online; prosseguindo com a expedição.');
+    return await proceedCallback(normalizedIds);
+  }
+  window._webPreGuardChecking = false;
+
+  if (!res || res.suppressed_by_holiday || !Array.isArray(res.items) || res.items.length === 0) {
+    return await proceedCallback(normalizedIds);
+  }
+
+  const selectedSet = new Set(normalizedIds);
+  const missedSeparacao = res.items.filter(it => it.status === 'SEPARACAO' && !selectedSet.has(String(it.id)));
+  const missedPendentes = res.items.filter(it => it.status === 'PENDENTE' && !selectedSet.has(String(it.id)));
+
+  if (missedSeparacao.length === 0 && missedPendentes.length === 0) {
+    return await proceedCallback(normalizedIds);
+  }
+
+  openWebPreExpeditionGuardModal({
+    selectedIds: normalizedIds,
+    missedSeparacao,
+    missedPendentes,
+    proceedCallback,
+    options
+  });
+};
+
+window.saveDepotCoordinates = async function () {
+  const lat = document.getElementById('depotLatInput')?.value?.trim() || '';
+  const lng = document.getElementById('depotLngInput')?.value?.trim() || '';
+  try {
+    await api('/api/settings', { method: 'POST', body: JSON.stringify({ chave: 'deposito_latitude', valor: lat }) });
+    await api('/api/settings', { method: 'POST', body: JSON.stringify({ chave: 'deposito_longitude', valor: lng }) });
+    toast('Coordenadas do depósito salvas com sucesso!');
+  } catch (e) {
+    toast(e.message);
+  }
+};
+async function routeConfigModal(x = null) {
+  const bs = (x?.bairros || []).map(b => b.bairro);
+  const bRes = await api('/api/city-bairros').catch(() => ({ items: window._cityBairrosList || [] }));
+  const cityBairros = bRes.items || window._cityBairrosList || [];
+  const selectedSet = new Set(bs.map(b => String(b).toLowerCase()));
+  modal(x ? 'Editar rota' : 'Nova rota', `<form id="routeConfigForm" class="form"><div class="field" style="grid-column:1/-1"><label>Nome da rota</label><input name="nome" required value="${esc(x?.nome || '')}"></div><div class="field" style="grid-column:1/-1"><label>Bairros Atendidos (Lista Pré-Determinada — Governador Valadares - MG)</label><input type="text" class="field-input search" style="margin-bottom:8px;width:100%" placeholder="🔍 Filtrar bairro na lista..." oninput="const q=this.value.toLowerCase().trim();document.querySelectorAll('#routeCfgBairrosChecklist .route-cfg-bairro-opt').forEach(el=>{el.style.display=!q||el.dataset.bname.includes(q)?'inline-flex':'none'})"><div id="routeCfgBairrosChecklist" style="max-height:240px;overflow-y:auto;padding:10px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;display:flex;flex-wrap:wrap;gap:6px">${cityBairros.map(b => `<label class="route-cfg-bairro-opt badge" data-bname="${esc(b.toLowerCase())}" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:5px 10px;background:#ffffff;color:#061a4f;border:1px solid #cbd5e1;border-radius:6px;font-weight:700;font-size:12px"><input type="checkbox" class="route-cfg-bairro-cb" value="${esc(b)}" ${selectedSet.has(b.toLowerCase()) ? 'checked' : ''}> ${esc(b)}</label>`).join('')}</div></div><div class="actions"><button class="btn primary">Salvar rota</button></div></form>`);
+  $('#routeConfigForm').onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.currentTarget)); b.bairros = [...e.currentTarget.querySelectorAll('.route-cfg-bairro-cb:checked')].map(cb => cb.value.trim()).filter(Boolean); try { await api(x ? '/api/logistics/route-config/' + x.id : '/api/logistics/route-config', { method: x ? 'PUT' : 'POST', body: JSON.stringify(b) }); closeModal(); if (document.getElementById('sellerRoutesDashboard')?.style.display === 'block' && window.renderSellerRoutesDashboardContent) { await window.renderSellerRoutesDashboardContent() } else { show('logistics') } } catch (z) { toast(z.message) } }
+}
+function _legacyRouteConfigModal(x = null) {
+  const bs = (x?.bairros || []).map(b => b.bairro);
+  modal(x ? 'Editar rota' : 'Nova rota', `<form id="routeConfigForm" class="form"><div class="field"><label>Nome da rota</label><input name="nome" required value="${esc(x?.nome || '')}"></div><div class="field" style="grid-column:1/-1"><label>Bairros (um por linha)</label><textarea name="bairros" rows="8" placeholder="Centro\nIndustrial\nFuncionários">${esc(bs.join('\n'))}</textarea></div><div class="actions"><button class="btn primary">Salvar rota</button></div></form>`);
+  $('#routeConfigForm').onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.currentTarget)); b.bairros = b.bairros.split(/\n|,/).map(x => x.trim()).filter(Boolean); try { await api(x ? '/api/logistics/route-config/' + x.id : '/api/logistics/route-config', { method: x ? 'PUT' : 'POST', body: JSON.stringify(b) }); closeModal(); show('logistics') } catch (z) { toast(z.message) } }
+}
+async function assignSellerRoute() { try { await api('/api/logistics/route-assignments', { method: 'POST', body: JSON.stringify({ vendedor_id: $('#assignSeller').value, dia_semana: Number($('#assignDay').value), rota_config_id: $('#assignRoute').value }) }); toast('Rota designada ao vendedor'); show('logistics') } catch (e) { toast(e.message) } }
+async function removeRouteAssignment(vid, dia) { if (!confirm('Remover designação de rota deste vendedor neste dia?')) return; try { await api('/api/logistics/route-assignments/' + vid + '/' + dia, { method: 'DELETE' }); toast('Designação removida'); show('logistics') } catch (e) { toast(e.message) } }
+async function generateLoadingList() {
+  const ids = [...document.querySelectorAll('.load-order:checked')].map(x => x.value);
+  if (!ids.length) return toast('Selecione os pedidos para gerar a lista de carregamento.');
+  const execute = async (finalIds) => {
+    const seller = window._currentLogisticsSellerFilter || '';
+    try {
+      const x = await api('/api/logistics/loading-list', { method: 'POST', body: JSON.stringify({ pedido_ids: finalIds, vendedor: seller }) });
+      const sellerName = seller || x.vendedor || '';
+      modal('Lista de carregamento', `<div class="panel" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px">
+      <div>
+        <strong>Produtos para carregamento</strong>
+        ${sellerName ? `<div style="font-size:13px; color:var(--xv-primary,#fd5e02); margin-top:2px;">👤 <strong>Vendedor:</strong> ${esc(sellerName)}</div>` : ''}
+        <div style="font-size:12px; color:var(--muted); margin-top:2px;">${finalIds.length} pedido(s) selecionado(s) · Total: ${x.total_produtos || 0} volumes</div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap">
+        <button class="btn primary" onclick="downloadAuthPost('/api/logistics/loading-list/pdf',{pedido_ids:parseJsonArg('${jsonArg(finalIds)}'),vendedor:parseJsonArg('${jsonArg(sellerName)}')},'Lista_Carregamento.pdf')">Gerar PDF</button>
+        <button class="btn" onclick="downloadAuthPost('/api/logistics/loading-list/orders-pdf',{pedido_ids:parseJsonArg('${jsonArg(finalIds)}')},'Pedidos_Carregamento.pdf')">🖨️ Imprimir Pedidos em PDF</button>
+      </div>
+    </div>
+    <div class="tablewrap"><table class="table"><thead><tr><th style="width:130px">Quantidade</th><th>Descrição do Produto</th></tr></thead><tbody>${x.produtos.map(p => {
+        const u = String(p.unidade || 'UN').trim().toUpperCase();
+        const unitTag = (u === 'UND' || u === 'UNIDADE' || u === 'UNIDADES') ? 'UN' : (u || 'UN');
+        return `<tr><td style="width:130px;font-size:1.15em;white-space:nowrap"><strong style="color:var(--xv-primary,#fd5e02)">${p.quantidade_total}</strong> <span style="font-size:11px;font-weight:800;background:#edf2f8;color:#061a4f;border:1px solid #cbd5e1;padding:2px 6px;border-radius:4px;margin-left:4px;display:inline-block;letter-spacing:0.5px">${esc(unitTag)}</span></td><td style="font-size:1.05em;font-weight:750">${esc(p.produto_nome)}</td></tr>`;
+      }).join('')}</tbody></table></div>
+    <div class="panel" style="margin-top:16px; margin-bottom:0; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; border-top:1px solid var(--border)">
+      <div style="font-size:13px; color:var(--muted)">
+        Finalização dos pedidos desta lista:
+      </div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap">
+        <button class="btn primary" style="background:#10b981; border-color:#10b981; font-weight:800; display:inline-flex; align-items:center; gap:6px" onclick="closeModal(); makeRouteModal()">
+          🚚 Prosseguir com Motorista →
+        </button>
+        <button class="btn good" style="background:#059669; border-color:#059669; font-weight:800; display:inline-flex; align-items:center; gap:6px" onclick="completeOrdersWithoutDriver(parseJsonArg('${jsonArg(finalIds)}'))">
+          ✓ Concluir Pedidos Sem Motorista
+        </button>
+      </div>
+    </div>`);
+    } catch (e) { toast(e.message) }
+  };
+  if (typeof window.hasWebOrderInSelection === 'function' && window.hasWebOrderInSelection(ids) && typeof window.runWithPreExpeditionGuard === 'function') {
+    return window.runWithPreExpeditionGuard(ids, execute, { source: 'expedicao', actionLabel: 'Gerar Lista de Carregamento' });
+  }
+  return execute(ids);
+}
+
+window.completeOrdersWithoutDriver = async function (idsArg) {
+  let ids = [];
+  if (Array.isArray(idsArg) && idsArg.length) {
+    ids = idsArg;
+  } else if (typeof idsArg === 'string' && idsArg.trim()) {
+    ids = idsArg.split(',').map(s => s.trim()).filter(Boolean);
+  } else {
+    ids = [...document.querySelectorAll('.routeOrder:checked, .load-order:checked')].map(x => x.value);
+    ids = [...new Set(ids)];
+  }
+  if (!ids.length) return toast('Selecione os pedidos que deseja concluir.');
+
+  if (!confirm(`Deseja realmente CONCLUIR ${ids.length} pedido(s) selecionado(s) sem enviar ao motorista?\n\n• As mercadorias serão baixadas do estoque definitivamente.\n• Os pedidos passarão para o status CONCLUÍDO.\n• Nenhuma rota será criada para motoristas.`)) {
+    return;
+  }
+
+  try {
+    toast(`Concluindo ${ids.length} pedido(s)...`);
+    const res = await api('/api/logistics/orders/complete-direct', {
+      method: 'POST',
+      body: JSON.stringify({ pedido_ids: ids })
+    });
+    closeModal();
+    toast(`✓ ${res.concluidos || ids.length} pedido(s) concluído(s) com sucesso sem envio a motorista!`);
+
+    Realtime.emit('orders_changed', { ids, status: 'CONCLUIDO' });
+    Realtime.emit('stock_changed');
+    Realtime.emit('dashboard_changed');
+
+    if (document.getElementById('deliveryRoutesDashboard')?.style.display === 'block') {
+      await renderDeliveryRoutesDashboardContent();
+    } else if (document.getElementById('logisticsModalityDashboard')?.style.display === 'block') {
+      window.renderModalityDashboard(window._currentLogisticsGrupoKey || 'TODOS', window._currentLogisticsSellerFilter || '');
+    } else {
+      show('logistics');
+    }
+  } catch (e) {
+    toast(e.message || 'Erro ao concluir pedidos', true);
+  }
+};
+async function makeRouteModal() {
+  const ids = [...document.querySelectorAll('.routeOrder:checked')].map(x => x.value);
+  if (!ids.length) return toast('Selecione os pedidos para roteirizar.');
+
+  const execute = async (finalIds) => {
+    // Fetch all active drivers
+    const driversReq = await api('/api/users');
+    const allDrivers = driversReq.items.filter(x => x.role === 'driver' && x.ativo === 1);
+
+    // Fetch active routes to filter out drivers already in a route
+    const routesReq = await api('/api/logistics/routes');
+    const busyDrivers = routesReq.items.filter(r => r.status !== 'CONCLUIDA').map(r => r.motorista_id);
+
+    const availableDrivers = allDrivers.filter(d => !busyDrivers.includes(d.id));
+
+    modal('🚚 Gerar Rota & Designar Motorista', `<form id="generateRouteForm" class="form">
+        <div class="field"><label>Motorista Responsável (disponível)</label>
+        <select name="motorista_id" required>
+          ${availableDrivers.length ? availableDrivers.map(d => '<option value="' + d.id + '">👤 ' + esc(d.nome) + ' (' + esc(d.email) + ')</option>').join('') : '<option value="" disabled selected>Nenhum motorista disponível no momento</option>'}
+        </select></div>
+        <div class="field" style="grid-column:1/-1">
+          <p>Você selecionou <strong>${finalIds.length}</strong> pedido(s) para esta rota de entrega.</p>
+          <p class="muted" style="font-size:12px;margin-top:4px">O itinerário e a sequência de paradas serão calculados automaticamente pela malha viária real (OpenStreetMap OSRM).</p>
+        </div>
+        <div class="actions"><button class="btn primary" ${!availableDrivers.length ? 'disabled' : ''}>Confirmar e Iniciar Rota</button></div>
+      </form>`);
+
+    $('#generateRouteForm').onsubmit = async e => {
+      e.preventDefault();
+      closeModal();
+      toast('Gerando rota logística e calculando itinerário...');
+      try {
+        await api('/api/logistics/routes', {
+          method: 'POST', body: JSON.stringify({
+            motorista_id: new FormData(e.currentTarget).get('motorista_id'),
+            pedido_ids: finalIds
+          })
+        });
+        toast('Rota gerada com sucesso!');
+        Realtime.emit('routes_changed', { ids: finalIds });
+        Realtime.emit('orders_changed', { ids: finalIds, status: 'ROTA' });
+        if (document.getElementById('deliveryRoutesDashboard')?.style.display === 'block') {
+          window._deliveryActiveTab = 'historico';
+          await renderDeliveryRoutesDashboardContent();
+        } else {
+          refreshCurrentViewSilently('routes_changed');
+        }
+      } catch (ex) { toast(ex.message, true) }
+    };
+  };
+
+  if (typeof window.hasWebOrderInSelection === 'function' && window.hasWebOrderInSelection(ids) && typeof window.runWithPreExpeditionGuard === 'function') {
+    return window.runWithPreExpeditionGuard(ids, execute, { source: 'expedicao', actionLabel: 'Gerar Rota & Designar Motorista' });
+  }
+  return execute(ids);
+}
+async function reports(v, periodParam) {
+  let st = null;
+  if (typeof periodParam === 'object' && periodParam !== null) {
+    st = periodParam;
+  } else if (typeof periodParam === 'string' && periodParam) {
+    st = { mode: periodParam };
+    if (periodParam === 'semana' || periodParam === 'mes') {
+      st = Object.assign({}, window.getDefaultPeriodState(), { mode: periodParam });
+    }
+  }
+  window._reportsPeriodState = st || window._reportsPeriodState || window.getDefaultPeriodState();
+  st = window._reportsPeriodState;
+  const calc = window.calculatePeriodRange(st);
+  st.inicio = calc.inicio;
+  st.fim = calc.fim;
+  st.label = calc.label;
+
+  v.innerHTML = '<div class="panel">Carregando relatórios gerenciais e análise de lucros...</div>';
+  const qp = [];
+  if (st.inicio) qp.push('inicio=' + encodeURIComponent(st.inicio));
+  if (st.fim) qp.push('fim=' + encodeURIComponent(st.fim));
+  if (st.mode) qp.push('periodo=' + encodeURIComponent(st.mode));
+  const qStr = qp.length ? '?' + qp.join('&') : '';
+
+  const r = await api('/api/reports' + qStr);
+  const originLabels = { VENDEDOR: 'Vendedor Externo', BALCAO: 'Frente de Loja / PDV', WEB: 'Loja Online (Web)' };
+  const tot = r.totaisLucro || { receita_total: 0, custo_total: 0, lucro_total: 0, margem_geral_pct: 0 };
+
+  v.innerHTML = `
+    ${window.renderPeriodFilterComponent('reportsPeriodWidget', st, 'onReportsPeriodChanged')}
+
+    <!-- CARDS DE CONSOLIDAÇÃO FINANCEIRA E LUCRO -->
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:18px">
+      <div class="card kpi">
+        <div class="kpi-title"><span class="kpi-dot"></span><span>Receita Faturada</span></div>
+        <div class="v">${brl(tot.receita_total)}</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-title"><span class="kpi-dot"></span><span>Custo Mercadorias</span></div>
+        <div class="v">${brl(tot.custo_total)}</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-title"><span class="kpi-dot"></span><span>Lucro Real</span></div>
+        <div class="v">${brl(tot.lucro_total)}</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-title"><span class="kpi-dot"></span><span>Margem de Lucro</span></div>
+        <div class="v">${tot.margem_geral_pct}%</div>
+      </div>
+    </div>
+
+    <!-- TABELA COMPLETA DE LUCRO POR PRODUTO -->
+    <div class="panel" style="margin-bottom:18px">
+      <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+        <div>
+          <h3 style="margin:0">📊 Medição de Lucro por Produto</h3>
+          <p class="muted" style="margin:4px 0 0;font-size:12px">Cálculo de margem baseado no custo de aquisição da compra e histórico de vigência.</p>
+        </div>
+        <div class="actions">
+          <input id="profitProductSearch" class="search" style="max-width:280px" placeholder="Filtrar por produto ou SKU..." oninput="filterProfitTable(this.value)">
+        </div>
+      </div>
+      <div class="tablewrap" style="max-height:450px;overflow-y:auto">
+        <table class="table" id="profitReportTable">
+          <thead>
+            <tr>
+              <th>Produto</th>
+              <th>SKU</th>
+              <th>Qtd Vendida</th>
+              <th>Receita Total</th>
+              <th>Custo Efetivo</th>
+              <th>Lucro Gerado</th>
+              <th>Margem (%)</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${(r.topProdutos || []).map(p => `
+              <tr data-ptext="${esc(productSearchHaystack(p))}">
+                <td><strong>${esc(p.nome)}</strong></td>
+                <td><small class="muted">${esc(p.sku || '-')}</small></td>
+                <td><strong>${p.quantidade} un</strong></td>
+                <td>${brl(p.faturamento)}</td>
+                <td>${brl(p.custo_total)}</td>
+                <td><strong style="color:${Number(p.lucro_bruto) >= 0 ? '#10b981' : '#ef4444'}">${brl(p.lucro_bruto)}</strong></td>
+                <td>
+                  <span class="badge" style="background:${Number(p.margem_pct) >= 30 ? 'rgba(16,185,129,0.15)' : Number(p.margem_pct) > 0 ? 'rgba(245,158,11,0.15)' : 'rgba(239,68,68,0.15)'};color:${Number(p.margem_pct) >= 30 ? '#10b981' : Number(p.margem_pct) > 0 ? '#f59e0b' : '#ef4444'};font-weight:700">
+                    ${p.margem_pct}%
+                  </span>
+                </td>
+                <td>
+                  <button class="btn" style="padding:4px 8px;font-size:12px" onclick="productCostHistoryModal('${p.id}',parseJsonArg('${jsonArg(p.nome)}'))">📜 Linha do Tempo</button>
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="8">Nenhum produto concluído no período selecionado.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- CARDS EXISTENTES DE CANAIS E OPERAÇÃO -->
+    <div class="grid">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h3 style="margin:0;display:flex;align-items:center;gap:6px"><span>🛒</span> Vendas da Loja Online</h3>
+          <span class="badge">Canal Web</span>
+        </div>
+        <div style="padding:12px 14px;background:#ffffff;border:1px solid #dfe6ef;border-radius:10px;margin-bottom:12px;box-shadow:0 2px 8px rgba(6,26,79,0.04)">
+          <div style="font-size:24px;font-weight:850;color:var(--xv-brand-navy,#061a4f);letter-spacing:-0.5px">${brl(r.lojaOnline?.faturamento || 0)}</div>
+          <small style="color:#64748b;font-weight:750;font-size:12px;display:block;margin-top:2px">${r.lojaOnline?.pedidos || 0} pedido(s) concluído(s)</small>
+        </div>
+        ${(r.lojaOnline?.clientes || []).length ? `
+          <small class="muted" style="font-weight:700;display:block;margin-bottom:6px">Clientes da Loja Online:</small>
+          ${r.lojaOnline.clientes.map(x => `<p style="margin:4px 0">${esc(x.nome)} — <strong>${x.pedidos} pedidos</strong> — <span class="orange">${brl(x.faturamento)}</span></p>`).join('')}
+        `: '<p class="muted">Nenhuma venda concluída na loja online no período.</p>'}
+      </div>
+      <div class="card">
+        <h3>Por Modalidade (Origem)</h3>
+        ${(r.origens || []).map(x => `<p><strong>${originLabels[x.origem] || x.origem}:</strong> ${x.pedidos} pedidos — <span class="orange">${brl(x.faturamento)}</span></p>`).join('') || '<p class="muted">Nenhum pedido no período.</p>'}
+      </div>
+      <div class="card">
+        <h3>Vendedores Externos</h3>
+        ${r.vendedores.map(x => `<p>${esc(x.nome)} — <strong>${x.pedidos} pedidos</strong> — ${brl(x.faturamento)}</p>`).join('') || '<p class="muted">Sem vendas de vendedores no período.</p>'}
+      </div>
+      <div class="card">
+        <h3>Frente de Loja / PDV</h3>
+        ${(r.balcao || []).map(x => `<p>${esc(x.nome)} — <strong>${x.pedidos} pedidos</strong> — ${brl(x.faturamento)}</p>`).join('') || '<p class="muted">Sem vendas no balcão no período.</p>'}
+      </div>
+    </div>
+  `;
+}
+
+async function openProfitReportModal(periodo = 'geral') {
+  let overlay = document.getElementById('profitFullscreenDashboard');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'profitFullscreenDashboard';
+    overlay.style = 'position:fixed;inset:0;background:var(--xv-dark,#0a1019);z-index:99999;overflow-y:auto;padding:24px;box-sizing:border-box;display:flex;flex-direction:column;';
+    document.body.appendChild(overlay);
+  } else {
+    overlay.style.display = 'flex';
+  }
+  document.body.style.overflow = 'hidden';
+  await renderProfitReportModalContent(periodo);
+}
+
+function closeProfitFullscreenDashboard() {
+  const overlay = document.getElementById('profitFullscreenDashboard');
+  if (overlay) overlay.style.display = 'none';
+  document.body.style.overflow = '';
+}
+
+async function renderProfitReportModalContent(periodParam) {
+  const container = document.getElementById('profitFullscreenDashboard');
+  if (!container) return;
+
+  let st = null;
+  if (typeof periodParam === 'object' && periodParam !== null) {
+    st = periodParam;
+  } else if (typeof periodParam === 'string' && periodParam) {
+    st = { mode: periodParam };
+    if (periodParam === 'semana' || periodParam === 'mes') {
+      st = Object.assign({}, window.getDefaultPeriodState(), { mode: periodParam });
+    }
+  }
+  window._profitModalPeriodState = st || window._profitModalPeriodState || window._reportsPeriodState || window.getDefaultPeriodState();
+  st = window._profitModalPeriodState;
+  const calc = window.calculatePeriodRange(st);
+  st.inicio = calc.inicio;
+  st.fim = calc.fim;
+  st.label = calc.label;
+
+  container.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 18px;background:#0d1624;border:1px solid #203248;border-radius:12px;margin-bottom:20px;box-shadow:0 6px 20px rgba(0,0,0,0.3)">
+      <div style="display:flex;align-items:center;gap:12px">
+        <span style="font-size:28px">📊</span>
+        <div>
+          <h2 style="margin:0;font-size:20px;color:#fff;font-weight:800;letter-spacing:-0.3px">Relatórios Gerenciais & Lucratividade Real</h2>
+          <span class="muted" style="font-size:13px">Torre de Controle · Painel em Tela Cheia</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px">
+        <button class="btn" style="background:#1e293b;border-color:#334155;color:#fff;font-size:14px;padding:8px 16px;display:flex;align-items:center;gap:8px" onclick="closeProfitFullscreenDashboard()">
+          <span>✕</span> Fechar Tela Cheia
+        </button>
+      </div>
+    </div>
+    <div id="profitFullscreenBody" style="flex:1">
+      <div class="panel">Carregando dados consolidados de lucros...</div>
+    </div>
+  `;
+
+  const bodyEl = document.getElementById('profitFullscreenBody');
+  if (!bodyEl) return;
+
+  try {
+    const qp = [];
+    if (st.inicio) qp.push('inicio=' + encodeURIComponent(st.inicio));
+    if (st.fim) qp.push('fim=' + encodeURIComponent(st.fim));
+    if (st.mode) qp.push('periodo=' + encodeURIComponent(st.mode));
+    const qStr = qp.length ? '?' + qp.join('&') : '';
+
+    const r = await api('/api/reports' + qStr);
+    const tot = r.totaisLucro || { receita_total: 0, custo_total: 0, lucro_total: 0, margem_geral_pct: 0 };
+
+    bodyEl.innerHTML = `
+      ${window.renderPeriodFilterComponent('profitModalPeriodWidget', st, 'onProfitModalPeriodChanged')}
+
+      <!-- CARDS DE CONSOLIDAÇÃO FINANCEIRA -->
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:22px">
+        <div class="card kpi" style="border-left:4px solid var(--xv-brand-orange,#fd5e02)!important;background:#ffffff!important;padding:16px 18px!important">
+          <div class="kpi-title"><span class="kpi-dot"></span><span>Receita Faturada</span></div>
+          <div class="v">${brl(tot.receita_total)}</div>
+        </div>
+        <div class="card kpi" style="border-left:4px solid var(--xv-brand-orange,#fd5e02)!important;background:#ffffff!important;padding:16px 18px!important">
+          <div class="kpi-title"><span class="kpi-dot"></span><span>Custo Mercadorias</span></div>
+          <div class="v">${brl(tot.custo_total)}</div>
+        </div>
+        <div class="card kpi" style="border-left:4px solid var(--xv-brand-orange,#fd5e02)!important;background:#ffffff!important;padding:16px 18px!important">
+          <div class="kpi-title"><span class="kpi-dot"></span><span>Lucro Real</span></div>
+          <div class="v">${brl(tot.lucro_total)}</div>
+        </div>
+        <div class="card kpi" style="border-left:4px solid var(--xv-brand-orange,#fd5e02)!important;background:#ffffff!important;padding:16px 18px!important">
+          <div class="kpi-title"><span class="kpi-dot"></span><span>Margem de Lucro</span></div>
+          <div class="v">${tot.margem_geral_pct}%</div>
+        </div>
+      </div>
+
+      <!-- TABELA DE PRODUTOS -->
+      <div class="panel" style="margin-bottom:20px;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,0.25)">
+        <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;padding-bottom:12px">
+          <div>
+            <h3 style="margin:0;font-size:18px;display:flex;align-items:center;gap:8px"><span>📊</span> Medição de Lucro por Produto</h3>
+            <p class="muted" style="margin:4px 0 0;font-size:13px">Detalhamento unitário de faturamento, custo efetivo congelado e margens apuradas.</p>
+          </div>
+          <div class="actions">
+            <input id="profitModalSearch" class="search" style="min-width:320px;padding:10px 14px;font-size:14px" placeholder="Filtrar por produto ou SKU..." oninput="filterProfitModalTable(this.value)">
+          </div>
+        </div>
+        <div class="tablewrap" style="max-height:calc(100vh - 430px);min-height:300px;overflow-y:auto">
+          <table class="table" id="profitModalTable" style="width:100%">
+            <thead style="position:sticky;top:0;background:#0e1724;z-index:2">
+              <tr>
+                <th>Produto</th>
+                <th>SKU</th>
+                <th>Qtd Vendida</th>
+                <th>Receita Total</th>
+                <th>Custo Efetivo</th>
+                <th>Lucro Gerado</th>
+                <th>Margem (%)</th>
+                <th style="text-align:right">Ações</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(r.topProdutos || []).map(p => `
+                <tr data-ptext="${esc(productSearchHaystack(p))}">
+                  <td><strong style="font-size:14px;color:#fff">${esc(p.nome)}</strong></td>
+                  <td><small class="muted" style="font-size:12px">${esc(p.sku || '-')}</small></td>
+                  <td><strong>${p.quantidade} un</strong></td>
+                  <td><span style="color:#e2e8f0;font-weight:600">${brl(p.faturamento)}</span></td>
+                  <td><span class="muted">${brl(p.custo_total)}</span></td>
+                  <td><strong style="color:${Number(p.lucro_bruto) >= 0 ? '#10b981' : '#ef4444'};font-size:14px">${brl(p.lucro_bruto)}</strong></td>
+                  <td>
+                    <span class="badge" style="background:${Number(p.margem_pct) >= 30 ? 'rgba(16,185,129,0.18)' : Number(p.margem_pct) > 0 ? 'rgba(245,158,11,0.18)' : 'rgba(239,68,68,0.18)'};color:${Number(p.margem_pct) >= 30 ? '#10b981' : Number(p.margem_pct) > 0 ? '#f59e0b' : '#ef4444'};font-weight:800;padding:4px 8px">
+                      ${p.margem_pct}%
+                    </span>
+                  </td>
+                  <td style="text-align:right">
+                    <button class="btn" style="padding:6px 12px;font-size:12px" onclick="productCostHistoryModal('${p.id}',parseJsonArg('${jsonArg(p.nome)}'))">📜 Linha do Tempo</button>
+                  </td>
+                </tr>
+              `).join('') || '<tr><td colspan="8" style="text-align:center;padding:30px;color:#94a3b8">Nenhum produto concluído no período selecionado.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } catch (e) {
+    bodyEl.innerHTML = `<div class="panel" style="color:#ef4444">Erro ao carregar relatório: ${esc(e.message)}</div>`;
+  }
+}
+
+function filterProfitModalTable(q) {
+  const sq = normSearch(q).trim();
+  document.querySelectorAll('#profitModalTable tbody tr').forEach(r => {
+    r.style.display = sq && r.dataset.ptext && !r.dataset.ptext.includes(sq) ? 'none' : '';
+  });
+}
+
+function filterProfitTable(q) {
+  const sq = normSearch(q).trim();
+  document.querySelectorAll('#profitReportTable tbody tr').forEach(r => {
+    r.style.display = sq && r.dataset.ptext && !r.dataset.ptext.includes(sq) ? 'none' : '';
+  });
+}
+
+async function productCostHistoryModal(pid, pnome) {
+  try {
+    modal('Carregando histórico...', '<div class="panel">Consultando linha do tempo de custos...</div>');
+    const res = await api('/api/products/' + pid + '/costs-history');
+    const p = res.produto;
+    const items = res.historico || [];
+
+    const tipoLabels = {
+      COMPRA: 'Entrada de Compra (Fornecedor)',
+      AJUSTE_MANUAL: 'Ajuste Manual Administrativo',
+      INVENTARIO: 'Ajuste de Inventário',
+      INICIAL: 'Custo Inicial de Cadastro'
+    };
+    const tipoBadges = {
+      COMPRA: 'background:rgba(59,130,246,0.18);color:#3b82f6',
+      AJUSTE_MANUAL: 'background:rgba(249,115,22,0.18);color:#f97316',
+      INVENTARIO: 'background:rgba(139,92,246,0.18);color:#8b5cf6',
+      INICIAL: 'background:rgba(100,116,139,0.18);color:#64748b'
+    };
+
+    // Calcular totais acumulados de vendas e lucro no histórico
+    const totalVendido = items.reduce((acc, h) => acc + Number(h.stats?.qtd_vendida || 0), 0);
+    const totalLucro = items.reduce((acc, h) => acc + Number(h.stats?.lucro || 0), 0);
+    const totalReceita = items.reduce((acc, h) => acc + Number(h.stats?.receita || 0), 0);
+    const hasHistory = items.length > 0;
+    const hasSales = totalVendido > 0;
+
+    let fallbackBanner = '';
+    if (!hasHistory && !Number(p.preco_custo)) {
+      fallbackBanner = `
+        <div style="background:rgba(239,68,68,0.1);border:1px dashed #ef4444;border-radius:8px;padding:20px;text-align:center;margin:16px 0">
+          <div style="font-size:32px;margin-bottom:8px">📦 ✕ 💰</div>
+          <strong style="font-size:16px;color:#fca5a5;display:block;margin-bottom:6px">Nenhum Registro de Custo ou Lucro Cadastrado</strong>
+          <p class="muted" style="font-size:13px;max-width:540px;margin:0 auto 14px;line-height:1.5">
+            Este produto ainda não possui preço de custo definido e nenhuma entrada de compra ou ajuste foi registrada no sistema.
+          </p>
+          <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+            <button class="btn btn-primary" onclick="closeModal();show('products');editProduct(parseJsonArg('${jsonArg(p)}'))">
+              ✏️ Informar Preço de Custo no Produto
+            </button>
+            <button class="btn" onclick="closeModal();show('inbound')">
+              🏢 Registrar Entrada via Fornecedor
+            </button>
+          </div>
+        </div>
+      `;
+    } else if (hasHistory && !hasSales) {
+      fallbackBanner = `
+        <div style="background:rgba(245,158,11,0.08);border:1px dashed #f59e0b;border-radius:8px;padding:16px;margin:12px 0;display:flex;align-items:center;gap:14px">
+          <div style="font-size:26px">ℹ️</div>
+          <div>
+            <strong style="color:#fbbf24;font-size:14px">Sem Movimentação de Vendas no Período</strong>
+            <p class="muted" style="margin:4px 0 0;font-size:12px;line-height:1.4">
+              O custo está devidamente configurado, porém este produto ainda não possui vendas faturadas/concluídas nos períodos de vigência registrados. O lucro e a margem serão calculados automaticamente assim que houver pedidos concluídos.
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    modal(`Linha do Tempo de Custos & Lucro — ${esc(pnome)}`, `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;background:#0d1624;padding:12px;border:1px solid #203248;border-radius:8px">
+        <div>
+          <strong style="font-size:15px;color:#fff">${esc(p.nome)}</strong><br>
+          <small style="color:#ffffff !important;opacity:1 !important">SKU: ${esc(p.sku || 'Sem SKU')} · Preço de Venda Base: ${brl(p.preco_base)}</small>
+        </div>
+        <div style="text-align:right">
+          <span style="font-size:12px;color:#ffffff !important;display:block">Custo Ativo Atual:</span>
+          <strong style="font-size:18px;color:#ffffff !important;display:block">
+            ${Number(p.preco_custo) > 0 ? brl(p.preco_custo) : '<span style="color:#ffffff !important;font-size:14px">Não Definido (R$ 0,00)</span>'}
+          </strong>
+        </div>
+      </div>
+
+      ${fallbackBanner}
+
+      <p class="muted" style="font-size:13px;margin-bottom:12px">
+        O sistema registra cada alteração com período exato de vigência (data início e término). As vendas realizadas em cada faixa utilizam o custo congelado correspondente.
+      </p>
+
+      <div class="tablewrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Período de Vigência</th>
+              <th>Origem / Tipo</th>
+              <th>Custo Unit.</th>
+              <th>Detalhes / Fornecedor / Motivo</th>
+              <th>Vendas no Período</th>
+              <th>Receita</th>
+              <th>Lucro Gerado</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map(h => {
+      const dIni = new Date(h.data_inicio).toLocaleDateString('pt-BR') + ' ' + new Date(h.data_inicio).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      const dFim = h.data_fim ? (new Date(h.data_fim).toLocaleDateString('pt-BR') + ' ' + new Date(h.data_fim).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })) : '<span class="badge" style="background:#10b981;color:#fff;font-weight:700">VIGENTE ATUAL</span>';
+      return `
+                <tr>
+                  <td>
+                    <strong>${dIni}</strong><br>
+                    <small class="muted">até ${dFim}</small>
+                  </td>
+                  <td>
+                    <span class="badge" style="${tipoBadges[h.tipo_ajuste] || ''}">
+                      ${tipoLabels[h.tipo_ajuste] || h.tipo_ajuste}
+                    </span>
+                  </td>
+                  <td><strong class="orange">${brl(h.custo)}</strong></td>
+                  <td>
+                    ${esc(h.motivo || '—')}<br>
+                    ${h.usuario_nome ? `<small class="muted">Operador: ${esc(h.usuario_nome)}</small>` : ''}
+                  </td>
+                  <td><strong>${h.stats?.qtd_vendida || 0} un</strong></td>
+                  <td>${brl(h.stats?.receita || 0)}</td>
+                  <td>
+                    <strong style="color:${(h.stats?.lucro || 0) >= 0 ? '#10b981' : '#ef4444'}">${brl(h.stats?.lucro || 0)}</strong>
+                    <br><small class="muted">Margem: ${h.stats?.margem_pct || 0}%</small>
+                  </td>
+                </tr>
+              `;
+    }).join('') || `
+              <tr>
+                <td colspan="7" style="text-align:center;padding:24px;color:#94a3b8">
+                  <div style="font-size:24px;margin-bottom:6px">🔍</div>
+                  <strong>Nenhum histórico de custos registrado para este produto.</strong><br>
+                  <span style="font-size:12px">O histórico passa a ser gravado a partir do primeiro custo definido no cadastro ou pela entrada de NFe de fornecedores.</span>
+                </td>
+              </tr>
+            `}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="actions" style="margin-top:16px;justify-content:flex-end">
+        <button class="btn" onclick="closeModal()">Fechar</button>
+      </div>
+    `, '960px');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function auditView(v) { const a = await api('/api/audit'); v.innerHTML = `<div class="panel" style="margin-bottom:14px"><div class="panel-title"><div><h3>Auditoria & Backup do Banco de Dados</h3><p class="muted">Registro imutável de ações operacionais e exportação sob demanda do banco SQLite ativo (<code>/var/data/xiquim-vargas.db</code> no Render).</p></div><button type="button" class="btn primary" onclick="downloadDatabaseBackup()">Baixar Banco de Dados</button></div></div><div class="tablewrap"><table class="table"><thead><tr><th>Quando</th><th>Usuário</th><th>Ação</th><th>Entidade</th><th>ID</th></tr></thead><tbody>${a.items.map(x => `<tr><td>${new Date(x.created_at).toLocaleString('pt-BR')}</td><td>${esc(x.user_nome || '-')}</td><td>${esc(x.action)}</td><td>${esc(x.entity)}</td><td>${esc(x.entity_id || '-')}</td></tr>`).join('')}</tbody></table></div>` }
+async function ai(v) {
+  let status = { configured: false, model: 'openai/gpt-oss-120b' };
+  try {
+    status = await api('/api/admin/ia/status');
+  } catch { }
+
+  v.innerHTML = `
+    <div class="panel">
+      <div class="panel-title" style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px">
+        <div>
+          <h3>Assistente Administrativo</h3>
+          
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="badge" style="background:${status.configured ? '#021d60' : '#f59e0b'};color:${status.configured ? '#ffffff' : '#07101a'};font-weight:700">
+            ${status.configured ? '✓ Groq Conectado' : '⚠ Chave Groq Pendente'}
+          </span>
+          <span class="badge" style="background:#0284c7;color:#fff">
+            🔒 100% Somente Leitura
+          </span>
+        </div>
+      </div>
+
+      ${!status.configured ? `
+        <div style="background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:14px;margin-bottom:18px">
+          <strong style="color:#fbbf24">Configuração da chave Groq:</strong>
+          <p class="muted" style="margin:6px 0 10px;font-size:13px">
+            Para ativar as análises inteligentes do modelo <code>${esc(status.model)}</code>, insira sua chave da API do Groq abaixo (ou declare <code>GROQ_API_KEY</code> no arquivo <code>.env</code>):
+          </p>
+          <div style="display:flex;gap:8px">
+            <input id="quickGroqKey" type="password" placeholder="gsk_..." style="flex:1;max-width:400px;background:#ffffff;color:#000000;border:1px solid #cbd5e1;border-radius:6px;padding:8px 12px">
+            <button class="btn primary" onclick="saveGroqKey()">Salvar Chave</button>
+          </div>
+        </div>
+      ` : `
+        <div style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.2);padding:10px 14px;border-radius:8px">
+          <span style="font-size:13px;color:#021d60;font-weight:700">API Groq configurada e pronta para consultas com leitura em todo o banco de dados.</span>
+          <button class="btn" style="font-size:12px;padding:4px 10px" onclick="changeGroqKeyModal()">Alterar chave</button>
+        </div>
+      `}
+
+      <div style="margin-bottom:12px">
+        <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:6px">Sugestões rápidas de consulta:</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" style="font-size:12px;padding:5px 10px" onclick="fillAIQuery('Qual o faturamento geral, total de pedidos e ticket médio?')">Faturamento e pedidos</button>
+          <button class="btn" style="font-size:12px;padding:5px 10px" onclick="fillAIQuery('Quais produtos estão com estoque crítico ou zerado?')">Estoque crítico</button>
+          <button class="btn" style="font-size:12px;padding:5px 10px" onclick="fillAIQuery('Quais os clientes com maior volume de compras?')">Top clientes</button>
+          <button class="btn" style="font-size:12px;padding:5px 10px" onclick="fillAIQuery('Qual a situação das entregas e rotas logísticas hoje?')">Situação logística</button>
+        </div>
+      </div>
+
+      <textarea id="aimsg" style="width:100%;height:100px;background:#ffffff;color:#000000;border:1px solid #cbd5e1;border-radius:8px;padding:10px;font-family:inherit;font-size:14px" placeholder="Faça uma pergunta sobre qualquer dado do ERP (ex: Quais os produtos mais vendidos da categoria Bebidas?)..."></textarea>
+      
+      <div style="margin-top:12px;display:flex;align-items:center;gap:12px">
+        <button id="aiSubmitBtn" class="btn primary" onclick="askAI()">Consultar IA Administrativa</button>
+        <span id="aiLoadingIndicator" style="display:none;color:var(--xv-orange);font-size:13px">⏳ Analisando banco de dados no Groq...</span>
+      </div>
+
+      <div id="airespWrap" style="margin-top:20px;display:none">
+        <h4 style="margin-bottom:8px">Resposta:</h4>
+        <pre id="airesp" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.6;color:#000000"></pre>
+        <div id="aiQueriesWrap" style="margin-top:10px"></div>
+      </div>
+    </div>
+  `;
+}
+
+window.fillAIQuery = function (text) {
+  const el = document.getElementById('aimsg');
+  if (el) { el.value = text; el.focus(); }
+};
+
+window.saveGroqKey = async function () {
+  const val = document.getElementById('quickGroqKey')?.value?.trim();
+  if (!val) return toast('Informe a chave Groq.');
+  try {
+    await api('/api/settings', { method: 'POST', body: JSON.stringify({ chave: 'groq.api_key', valor: val }) });
+    toast('Chave Groq configurada com sucesso!');
+    show('ai');
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.changeGroqKeyModal = function () {
+  modal('Alterar Chave Groq API', `
+    <form id="groqKeyForm" class="form">
+      <div class="field">
+        <label>Nova Chave da API (gsk_...)</label>
+        <input name="key" type="password" required placeholder="gsk_...">
+      </div>
+      <div class="actions">
+        <button class="btn primary">Salvar Chave</button>
+      </div>
+    </form>
+  `);
+  $('#groqKeyForm').onsubmit = async e => {
+    e.preventDefault();
+    const key = new FormData(e.currentTarget).get('key')?.trim();
+    if (!key) return toast('Informe a chave.');
+    try {
+      await api('/api/settings', { method: 'POST', body: JSON.stringify({ chave: 'groq.api_key', valor: key }) });
+      closeModal();
+      toast('Chave Groq atualizada com sucesso!');
+      show('ai');
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+};
+
+async function askAI() {
+  const msg = $('#aimsg')?.value?.trim();
+  if (!msg) return toast('Digite sua pergunta antes de consultar.');
+
+  const btn = document.getElementById('aiSubmitBtn');
+  const spinner = document.getElementById('aiLoadingIndicator');
+  const respWrap = document.getElementById('airespWrap');
+  const respBox = document.getElementById('airesp');
+  const queriesWrap = document.getElementById('aiQueriesWrap');
+
+  if (btn) btn.disabled = true;
+  if (spinner) spinner.style.display = 'inline';
+  if (respWrap) respWrap.style.display = 'none';
+
+  try {
+    const x = await api('/api/admin/ia', { method: 'POST', body: JSON.stringify({ message: msg }) });
+    if (respBox) respBox.textContent = x.answer;
+    if (queriesWrap) {
+      if (x.queries && x.queries.length > 0) {
+        queriesWrap.innerHTML = `
+          <details style="background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:6px;padding:10px">
+            <summary style="cursor:pointer;color:var(--muted);font-size:12px;font-weight:600">
+              🔍 ${x.queries.length} consulta(s) SQL somente-leitura executadas no banco
+            </summary>
+            <div style="margin-top:8px">
+              ${x.queries.map(q => `
+                <div style="margin-bottom:6px;font-family:monospace;font-size:12px;background:#f8fafc;padding:6px;border-radius:4px;border:1px solid #e2e8f0">
+                  <span style="color:#0369a1;font-weight:600">${esc(q.sql)}</span>
+                  <span class="muted" style="margin-left:8px">(${q.count !== undefined ? q.count + ' linha(s)' : esc(q.error || '')})</span>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        `;
+      } else {
+        queriesWrap.innerHTML = '';
+      }
+    }
+    if (respWrap) respWrap.style.display = 'block';
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+    if (spinner) spinner.style.display = 'none';
+  }
+}
+function filterTable(input, id) { const q = normSearch(input.value).trim(); document.querySelectorAll(`#${id} tbody tr`).forEach(r => r.style.display = !q || normSearch(r.innerText).includes(q) ? '' : 'none') }
+function modal(title, body, width = '700px') { document.querySelectorAll('#modal').forEach(m => m.remove()); const x = document.createElement('div'); x.id = 'modal'; x.style = 'position:fixed;inset:0;background:#000b;display:grid;place-items:center;z-index:100'; x.innerHTML = `<div class="panel" style="width:min(${width},94vw);max-height:90vh;overflow:auto"><div class="top"><h2>${title}</h2><button class="btn" onclick="closeModal()">×</button></div>${body}</div>`; document.body.appendChild(x) } function closeModal() { window.inboundBarcodeActive = false; window.ptdCurrentTableId = null; document.querySelectorAll('#modal').forEach(m => m.remove()) }
+function roleLoginPage(role) {
+  const srvUrl = (typeof API !== 'undefined' && API) ? API : (window.location.origin || 'https://xiquim-vargas-erp.onrender.com');
+  const hasAppConfig = typeof window !== 'undefined' && window.AndroidApp && typeof window.AndroidApp.openConfig === 'function';
+  document.body.innerHTML = `<div class="login"><div class="loginbox">
+    <img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas">
+    <h1>${role}</h1>
+    <p style="color:#ffffff">Entre com suas credenciais de acesso.</p>
+    <form onsubmit="login(event)">
+      <div class="field">
+        <label>E-mail, Usuário ou Telefone</label>
+        <input name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Seu e-mail ou usuário" required>
+      </div><br>
+      <div class="field">
+        <label>Senha</label>
+        <div style="display:flex;gap:6px">
+          <input name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Sua senha" required style="flex:1">
+          <button type="button" class="btn" tabindex="-1" onclick="const x=this.previousElementSibling; x.type=x.type==='password'?'text':'password'">👁</button>
+        </div>
+      </div><br>
+      <button class="btn primary" type="submit" style="width:100%;padding:13px;font-weight:700">Entrar na Torre</button>
+    </form>
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.1);text-align:center;">
+      <small style="color:#94a3b8;font-size:12px;display:block">Servidor conectado:</small>
+      <code style="color:#38bdf8;font-size:11px;word-break:break-all">${srvUrl}</code>
+      ${hasAppConfig ? `<div style="margin-top:8px"><button type="button" class="btn" style="padding:6px 14px;font-size:12px;background:rgba(255,255,255,0.08);color:#e2e8f0;border:1px solid rgba(255,255,255,0.15);" onclick="window.AndroidApp.openConfig()">⚙ Trocar Endereço do Servidor</button></div>` : ''}
+    </div>
+  </div></div><div id="toast" class="toast"></div>`;
+}
+boot();
+
+
+function pricesSearchClient(q) {
+  const r = $('#applyIndivResults');
+  const sq = q.trim().toLowerCase();
+  if (!sq) { r.style.display = 'none'; return }
+  const items = (window._pricesClients || []).filter(x =>
+    (x.razao_social || '').toLowerCase().includes(sq) ||
+    (x.nome_fantasia || '').toLowerCase().includes(sq) ||
+    (x.cnpj_cpf || '').toLowerCase().includes(sq) ||
+    (x.telefone || '').toLowerCase().includes(sq) ||
+    (x.bairro || '').toLowerCase().includes(sq) ||
+    (x.cidade || '').toLowerCase().includes(sq) ||
+    (x.email || '').toLowerCase().includes(sq)
+  );
+  if (!items.length) { r.innerHTML = '<div style="padding:10px;color:#888">Nenhum cliente encontrado.</div>'; r.style.display = 'block'; return }
+  r.innerHTML = items.slice(0, 50).map(x => `<div style="padding:10px;border-bottom:1px solid #eee;cursor:pointer" onclick="$('#applyIndivSearch').value='${esc(x.razao_social || x.nome_fantasia)}';$('#applyIndivId').value='${x.id}';$('#applyIndivResults').style.display='none'"><strong>${esc(x.razao_social || x.nome_fantasia)}</strong><br><small style="color:#666">${esc(x.cnpj_cpf || 'Sem documento')}${x.telefone ? ' · ' + esc(x.telefone) : ''}${x.bairro ? ' · ' + esc(x.bairro) : ''}${x.vendedor_nome ? ' · 👤 Carteira: ' + esc(x.vendedor_nome) : ''}</small></div>`).join('');
+  r.style.display = 'block';
+}
+document.addEventListener('click', e => {
+  const r = document.getElementById('applyIndivResults');
+  if (r && r.style.display === 'block' && !e.target.closest('#applyIndivForm')) {
+    r.style.display = 'none';
+  }
+});
+
+/* ================================================================
+   MÓDULO: GESTÃO DE FORNECEDORES (SRM) & ASSOCIAÇÃO PRODUTO-FORNECEDOR
+   ================================================================ */
+async function suppliers(v) {
+  const s = await api('/api/suppliers');
+  window._suppliersData = s.items || [];
+  const totalForn = window._suppliersData.length;
+  const totalProd = window._suppliersData.reduce((a, x) => a + Number(x.total_produtos || 0), 0);
+  const comprasAbertas = window._suppliersData.reduce((a, x) => a + Number(x.compras_abertas || 0), 0);
+
+  v.innerHTML = `
+    <div class="panel">
+      <div class="panel-title">
+        <div>
+          <h3>Gestão e Organização de Fornecedores</h3>
+          <p class="muted">Gerencie seus parceiros comerciais, lead times de entrega e catálogo de produtos vinculados.</p>
+        </div>
+        <div class="actions">
+          <button class="btn" onclick="show('inbound')">📥 Compra e Recebimento de Mercadorias</button>
+          <button class="btn primary" onclick="newSupplierModal()">+ Novo Fornecedor</button>
+        </div>
+      </div>
+      <div class="grid" style="margin-top:14px;margin-bottom:14px">
+        <div class="card kpi">
+          <div class="l">🏢 Fornecedores Ativos</div>
+          <div class="v">${totalForn}</div>
+        </div>
+        <div class="card kpi">
+          <div class="l">📦 Produtos Vinculados</div>
+          <div class="v">${totalProd}</div>
+        </div>
+        <div class="card kpi">
+          <div class="l">🚚 Compras em Andamento</div>
+          <div class="v" style="color:var(--xv-orange)">${comprasAbertas}</div>
+        </div>
+      </div>
+      <div class="actions" style="margin-top:16px;margin-bottom:12px">
+        <input id="supplierSearch" class="search" style="max-width:400px" placeholder="Buscar por nome, CNPJ, telefone ou cidade..." oninput="filterSuppliers(this.value)">
+      </div>
+      <div id="supplierTableWrap" class="tablewrap">
+        ${renderSuppliersTable(window._suppliersData)}
+      </div>
+    </div>
+  `;
+}
+
+function renderSuppliersTable(list) {
+  if (!list.length) return `<div class="empty-state">Nenhum fornecedor cadastrado. Clique em "+ Novo Fornecedor" para começar.</div>`;
+  return `
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Nome do Fornecedor</th>
+          <th>Razão Social / Fantasia</th>
+          <th>CNPJ/CPF</th>
+          <th>Contato / WhatsApp</th>
+          <th>Cidade/UF</th>
+          <th>Prazo Médio</th>
+          <th>Produtos</th>
+          <th>Compras Abertas</th>
+          <th>Ações</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${list.map(f => `
+          <tr data-supplier="${f.id}">
+            <td><strong style="color:#000000;font-size:14px;font-weight:800">${esc(f.nome)}</strong></td>
+            <td>${esc(f.nome_fantasia || f.razao_social || '—')}</td>
+            <td>${esc(f.cnpj_cpf || '—')}</td>
+            <td>${esc([f.contato_nome, f.telefone_whatsapp].filter(Boolean).join(' · ') || '—')}</td>
+            <td>${esc([f.cidade, f.estado].filter(Boolean).join('/') || '—')}</td>
+            <td><span class="badge">${f.lead_time_padrao_dias} dias</span></td>
+            <td>
+              <button class="btn" style="padding:5px 10px;font-size:12px" onclick="supplierProductsModal('${f.id}',parseJsonArg('${jsonArg(f.nome)}'))">
+                📦 ${f.total_produtos} vinculados
+              </button>
+            </td>
+            <td>
+              <span class="badge ${Number(f.compras_abertas) > 0 ? 'badge-lead-today' : ''}">${f.compras_abertas}</span>
+            </td>
+            <td>
+              <button class="btn primary" style="padding:6px 10px;font-size:12px" onclick="newPurchaseOrderModal('${f.id}')">➕ Comprar</button>
+              <button class="btn" style="padding:6px 10px;font-size:12px" onclick="linkProductsToSupplierModal('${f.id}',parseJsonArg('${jsonArg(f.nome)}'))">🔗 Associar</button>
+              <button class="btn" style="padding:6px 10px;font-size:12px" onclick="editSupplierModal('${f.id}')">Editar</button>
+              <button class="btn danger" style="padding:6px 10px;font-size:12px" onclick="deleteSupplier('${f.id}',parseJsonArg('${jsonArg(f.nome)}'))">🗑</button>
+            </td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function filterSuppliers(q) {
+  const sq = normSearch(q).trim();
+  const filtered = (window._suppliersData || []).filter(f =>
+    normSearch(f.nome).includes(sq) ||
+    normSearch(f.razao_social).includes(sq) ||
+    normSearch(f.nome_fantasia).includes(sq) ||
+    normSearch(f.cnpj_cpf).includes(sq) ||
+    normSearch(f.telefone_whatsapp).includes(sq) ||
+    normSearch(f.cidade).includes(sq)
+  );
+  const wrap = document.getElementById('supplierTableWrap');
+  if (wrap) wrap.innerHTML = renderSuppliersTable(filtered);
+}
+
+function supplierFormHtml(x = {}) {
+  return `
+    <form id="supplierForm" class="form">
+      <div class="field" style="grid-column:1/-1">
+        <label>Nome do Fornecedor *</label>
+        <input name="nome" required maxlength="180" placeholder="Ex: Distribuidora Central de Bebidas" value="${esc(x.nome || '')}">
+        <small class="muted">Identificação principal do fornecedor no ERP.</small>
+      </div>
+      <div class="field">
+        <label>Nome Fantasia (opcional)</label>
+        <input name="nome_fantasia" value="${esc(x.nome_fantasia || '')}">
+      </div>
+      <div class="field">
+        <label>Razão Social (opcional)</label>
+        <input name="razao_social" value="${esc(x.razao_social || '')}">
+      </div>
+      <div class="field">
+        <label>CNPJ / CPF</label>
+        <input name="cnpj_cpf" placeholder="00.000.000/0000-00" value="${esc(x.cnpj_cpf || '')}">
+      </div>
+      <div class="field">
+        <label>Contato / Representante</label>
+        <input name="contato_nome" placeholder="Ex: Roberto Vendas" value="${esc(x.contato_nome || '')}">
+      </div>
+      <div class="field">
+        <label>Telefone / WhatsApp</label>
+        <input name="telefone_whatsapp" placeholder="(00) 00000-0000" value="${esc(x.telefone_whatsapp || '')}">
+      </div>
+      <div class="field">
+        <label>E-mail</label>
+        <input name="email" type="email" value="${esc(x.email || '')}">
+      </div>
+      <div class="field">
+        <label>Prazo Médio de Entrega (dias)</label>
+        <input name="lead_time_padrao_dias" type="number" min="1" max="365" value="${x.lead_time_padrao_dias || 5}" required>
+      </div>
+      <div class="field">
+        <label>Cidade</label>
+        <input name="cidade" value="${esc(x.cidade || '')}">
+      </div>
+      <div class="field">
+        <label>Estado (UF)</label>
+        <input name="estado" maxlength="2" placeholder="MG, SP, etc." value="${esc(x.estado || '')}">
+      </div>
+      <div class="field" style="grid-column:1/-1">
+        <label>Endereço Completo</label>
+        <input name="endereco" value="${esc(x.endereco || '')}">
+      </div>
+      <div class="field" style="grid-column:1/-1">
+        <label>Condições de Pagamento acordadas</label>
+        <input name="condicoes_pagamento" placeholder="Ex: 28 dias boleto, à vista com 5% de desconto" value="${esc(x.condicoes_pagamento || '')}">
+      </div>
+      <div class="field" style="grid-column:1/-1">
+        <label>Observações internas</label>
+        <textarea name="observacoes" rows="2">${esc(x.observacoes || '')}</textarea>
+      </div>
+      <div class="actions" style="grid-column:1/-1;margin-top:10px">
+        <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+        <button class="btn primary">Salvar Fornecedor</button>
+      </div>
+    </form>
+  `;
+}
+
+function newSupplierModal() {
+  modal('Cadastrar Novo Fornecedor', supplierFormHtml());
+  $('#supplierForm').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const b = Object.fromEntries(new FormData(e.currentTarget));
+      await api('/api/suppliers', { method: 'POST', body: JSON.stringify(b) });
+      closeModal();
+      toast('Fornecedor cadastrado com sucesso!');
+      show('suppliers');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+
+async function editSupplierModal(id) {
+  try {
+    const data = await api('/api/suppliers/' + id);
+    modal('Editar Fornecedor — ' + esc(data.supplier.nome), supplierFormHtml(data.supplier));
+    $('#supplierForm').onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const b = Object.fromEntries(new FormData(e.currentTarget));
+        await api('/api/suppliers/' + id, { method: 'PUT', body: JSON.stringify(b) });
+        closeModal();
+        toast('Dados do fornecedor atualizados');
+        show('suppliers');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function deleteSupplier(id, nome) {
+  if (!confirm(`Desativar o fornecedor "${nome}"?\n\nO histórico de compras e produtos vinculados será preservado.`)) return;
+  try {
+    await api('/api/suppliers/' + id, { method: 'DELETE' });
+    toast(`Fornecedor "${nome}" desativado`);
+    show('suppliers');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+/* ================================================================
+   ASSOCIAÇÃO PRODUTO <-> FORNECEDOR (N:N)
+   ================================================================ */
+async function supplierProductsModal(fid, fnome) {
+  try {
+    const res = await api('/api/suppliers/' + fid + '/products');
+    const prods = res.items || [];
+    modal(`Catálogo de Produtos — ${esc(fnome)}`, `
+      <div class="actions" style="margin-bottom:14px;justify-content:space-between">
+        <div>
+          <span class="badge" style="font-size:12px">${prods.length} produto(s) associado(s) a este fornecedor</span>
+        </div>
+        <button class="btn primary" onclick="linkProductsToSupplierModal('${fid}',parseJsonArg('${jsonArg(fnome)}'))">
+          + Associar Produtos do Catálogo
+        </button>
+      </div>
+      <div class="tablewrap" style="max-height:460px">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Produto</th>
+              <th>Ref. Fornecedor</th>
+              <th>Custo de Compra</th>
+              <th>Preço de Venda</th>
+              <th>Previsão de Entrega</th>
+              <th>Mínimo</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${prods.map(p => `
+              <tr>
+                <td>
+                  <div class="catalog-product-cell">
+                    ${p.foto_url ? `<img class="catalog-mini-photo" src="${esc(p.foto_url)}">` : '<div class="catalog-mini-photo placeholder">XV</div>'}
+                    <div>
+                      <strong>${esc(p.produto_nome)}</strong><br>
+                      <small class="muted">SKU: ${esc(p.produto_sku || '-')} · Saldo Disp: ${p.quantidade_disponivel || 0}</small>
+                    </div>
+                  </div>
+                </td>
+                <td>${esc(p.codigo_referencia_fornecedor || '—')}</td>
+                <td><strong class="orange">${brl(p.custo_aquisicao)}</strong></td>
+                <td>${brl(p.produto_preco_base)}</td>
+                <td><span class="badge">${p.lead_time_dias ? `${p.lead_time_dias} dias` : 'Padrão'}</span></td>
+                <td>${p.quantidade_minima_compra || 1} un</td>
+                <td>
+                  <button class="btn danger" style="padding:4px 8px;font-size:12px" onclick="unlinkSupplierProduct('${fid}','${p.produto_id}',parseJsonArg('${jsonArg(fnome)}'))">Desvincular</button>
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="7">Nenhum produto associado a este fornecedor ainda. Clique no botão acima para associar.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+      <div class="actions" style="margin-top:14px;justify-content:flex-end">
+        <button class="btn" onclick="closeModal()">Fechar</button>
+      </div>
+    `, '900px');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function unlinkSupplierProduct(fid, pid, fnome) {
+  if (!confirm('Remover o vínculo deste produto com o fornecedor?')) return;
+  try {
+    await api(`/api/suppliers/${fid}/products/${pid}`, { method: 'DELETE' });
+    toast('Produto desvinculado do fornecedor');
+    supplierProductsModal(fid, fnome);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function linkProductsToSupplierModal(fid, fnome) {
+  let catalog = [];
+  try {
+    if (window.adminProducts && Array.isArray(window.adminProducts.items) && window.adminProducts.items.length > 0) {
+      catalog = window.adminProducts.items;
+    } else {
+      const res = await api('/api/products?limit=100000');
+      catalog = res.items || [];
+    }
+  } catch (e) {
+    try {
+      const res = await api('/api/products');
+      catalog = res.items || [];
+    } catch (err) {
+      toast('Erro ao carregar catálogo: ' + (err.message || err), true);
+      return;
+    }
+  }
+
+  if (!catalog || !catalog.length) {
+    toast('Nenhum produto cadastrado no catálogo para vincular.', true);
+    return;
+  }
+
+  window._linkCatalog = catalog;
+
+  modal(`Associar Produto ao Fornecedor — ${esc(fnome)}`, `
+    <form id="linkProdForm" style="display:flex;flex-direction:column;gap:14px" onsubmit="return false;">
+      <div class="card po-card">
+        <label>
+          1. Buscar e Selecionar o Produto do Catálogo <span class="po-req-star">*</span>
+        </label>
+        <input id="linkProdSearch" class="po-input" placeholder="🔍 Digite para filtrar por nome, SKU ou código..." oninput="filterCatalogForLink(this.value)" autocomplete="off">
+        <select id="linkProdSelect" name="produto_id" size="7" style="margin-top:4px;width:100%;font-size:13.5px;padding:8px;border-radius:9px;border:1.5px solid #cbd5e1;background:#ffffff;color:#17233d;font-weight:600;box-sizing:border-box" onchange="onLinkProductSelectChange(this.value)">
+          <option value="" disabled selected>-- Clique em um produto abaixo para selecionar --</option>
+          ${catalog.map(p => `<option value="${p.id}" data-text="${esc(productSearchHaystack(p))}">${esc(p.nome)} (${esc(p.sku || 'S/ SKU')}) — Venda: ${brl(p.preco_base)}${p.preco_custo ? ' · Custo base: ' + brl(p.preco_custo) : ''}</option>`).join('')}
+        </select>
+        <div id="linkProdSelectedBox" style="margin-top:4px;padding:10px 14px;background:#f0fdf4;border:1.5px solid #86efac;border-radius:9px;display:none">
+          <div style="font-weight:800;color:#166534;font-size:14px" id="linkProdSelectedTitle"></div>
+          <div style="font-size:12.5px;color:#15803d;margin-top:3px;font-weight:600" id="linkProdSelectedDetails"></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:stretch">
+        <div class="card po-card">
+          <label style="min-height:22px">
+            2. Custo de Aquisição (R$) <span class="po-req-star">*</span>
+          </label>
+          <input id="linkProdCusto" name="custo_aquisicao" type="number" step="0.01" min="0" placeholder="0.00" class="po-input">
+          <small class="muted">Preço que este fornecedor cobra pela unidade.</small>
+        </div>
+        <div class="card po-card">
+          <label style="min-height:22px">
+            Código / Referência no Fornecedor (opcional)
+          </label>
+          <input name="codigo_referencia_fornecedor" placeholder="Ex: REF-8812" class="po-input">
+          <small class="muted">Código deste item na nota fiscal do fornecedor.</small>
+        </div>
+        <div class="card po-card">
+          <label style="min-height:22px">
+            Prazo de Entrega Específico (dias)
+          </label>
+          <input name="lead_time_dias" type="number" min="1" placeholder="Em branco usa o padrão do fornecedor" class="po-input">
+          <small class="muted">Prazo em dias corridos para recebimento.</small>
+        </div>
+        <div class="card po-card">
+          <label style="min-height:22px">
+            Lote Mínimo de Compra (unidades)
+          </label>
+          <input name="quantidade_minima_compra" type="number" min="1" value="1" class="po-input">
+          <small class="muted">Quantidade mínima exigida por pedido.</small>
+        </div>
+      </div>
+
+      <div class="actions" style="margin-top:6px;display:flex;justify-content:space-between;align-items:center">
+        <button type="button" class="btn po-btn-cancel" onclick="supplierProductsModal('${fid}',parseJsonArg('${jsonArg(fnome)}'))">← Voltar</button>
+        <button id="linkProdSubmitBtn" type="button" class="btn primary" style="font-weight:800;padding:12px 22px;font-size:15px" onclick="submitLinkProductToSupplier('${fid}',parseJsonArg('${jsonArg(fnome)}'))">Confirmar Associação</button>
+      </div>
+    </form>
+  `, '820px');
+}
+
+function onLinkProductSelectChange(val) {
+  if (!val || !window._linkCatalog) return;
+  const prod = window._linkCatalog.find(p => String(p.id) === String(val));
+  if (!prod) return;
+  const box = document.getElementById('linkProdSelectedBox');
+  const title = document.getElementById('linkProdSelectedTitle');
+  const details = document.getElementById('linkProdSelectedDetails');
+  const custoInput = document.getElementById('linkProdCusto');
+  if (box && title && details) {
+    box.style.display = 'block';
+    title.textContent = '✓ ' + prod.nome;
+    details.textContent = `SKU: ${prod.sku || 'S/ SKU'} | Preço de Venda: ${brl(prod.preco_base)}${prod.preco_custo ? ' | Custo Atual Cadastrado: ' + brl(prod.preco_custo) : ''}`;
+  }
+  if (custoInput && (!custoInput.value || Number(custoInput.value) <= 0)) {
+    if (prod.preco_custo && Number(prod.preco_custo) > 0) {
+      custoInput.value = Number(prod.preco_custo).toFixed(2);
+    } else if (prod.preco_base && Number(prod.preco_base) > 0) {
+      custoInput.value = Number(prod.preco_base).toFixed(2);
+    }
+  }
+}
+
+function filterCatalogForLink(q) {
+  const sq = normSearch(q).trim();
+  const select = document.getElementById('linkProdSelect');
+  if (!select) return;
+  const opts = select.querySelectorAll('option');
+  let firstMatch = null;
+  let matchCount = 0;
+  opts.forEach(opt => {
+    if (!opt.value) return;
+    const match = !sq || (opt.dataset.text || '').includes(sq);
+    opt.hidden = !match;
+    if (match) {
+      matchCount++;
+      if (!firstMatch) firstMatch = opt;
+    }
+  });
+  if (sq && matchCount === 1 && firstMatch) {
+    select.value = firstMatch.value;
+    onLinkProductSelectChange(firstMatch.value);
+  }
+}
+
+async function submitLinkProductToSupplier(fid, fnome) {
+  const form = document.getElementById('linkProdForm');
+  if (!form) return;
+  const b = Object.fromEntries(new FormData(form));
+  const select = document.getElementById('linkProdSelect');
+  const produtoId = b.produto_id || (select ? select.value : '');
+
+  if (!produtoId) {
+    toast('Selecione um produto da lista para vincular ao fornecedor.', true);
+    if (select) select.focus();
+    return;
+  }
+
+  const custo = Number(String(b.custo_aquisicao || '').replace(',', '.'));
+  if (isNaN(custo) || custo <= 0) {
+    toast('Informe o Custo de Aquisição do produto (deve ser maior que zero).', true);
+    const cInput = document.getElementById('linkProdCusto');
+    if (cInput) cInput.focus();
+    return;
+  }
+
+  const btn = document.getElementById('linkProdSubmitBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Salvando Associação...';
+  }
+
+  try {
+    await api(`/api/suppliers/${fid}/products`, {
+      method: 'POST',
+      body: JSON.stringify({
+        produto_id: produtoId,
+        custo_aquisicao: custo,
+        codigo_referencia_fornecedor: b.codigo_referencia_fornecedor ? String(b.codigo_referencia_fornecedor).trim() : null,
+        lead_time_dias: b.lead_time_dias ? Number(b.lead_time_dias) : null,
+        quantidade_minima_compra: Number(b.quantidade_minima_compra || 1)
+      })
+    });
+    toast('Produto associado com sucesso ao fornecedor!');
+    supplierProductsModal(fid, fnome);
+  } catch (err) {
+    toast('Erro ao associar produto: ' + (err.message || err), true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Confirmar Associação';
+    }
+  }
+}
+
+async function productSuppliersModal(pid, pnome) {
+  try {
+    const res = await api('/api/products/' + pid + '/suppliers');
+    const items = res.items || [];
+    modal(`Fornecedores Homologados — ${esc(pnome)}`, `
+      <div class="actions" style="margin-bottom:14px;justify-content:space-between;align-items:center">
+        <div>
+          <span class="badge" style="font-size:12px">${items.length} fornecedor(es) homologado(s)</span>
+        </div>
+        <button class="btn primary" onclick="linkSupplierToProductModal('${pid}',parseJsonArg('${jsonArg(pnome)}'))">
+          ➕ Associar a um Fornecedor
+        </button>
+      </div>
+      <p class="muted" style="margin-bottom:12px">Compare custos de aquisição e prazos de entrega entre os fornecedores cadastrados para este produto.</p>
+      <div class="tablewrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Fornecedor</th>
+              <th>Custo de Compra</th>
+              <th>Previsão de Entrega</th>
+              <th>Telefone / Contato</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.map(s => `
+              <tr>
+                <td><strong>${esc(s.fornecedor_nome)}</strong></td>
+                <td><strong class="orange">${brl(s.custo_aquisicao)}</strong></td>
+                <td><span class="badge">${s.lead_time_dias || s.lead_time_padrao_dias || 5} dias</span></td>
+                <td>${esc(s.telefone_whatsapp || '—')}</td>
+                <td>
+                  <button class="btn primary" style="padding:4px 8px;font-size:12px" onclick="closeModal();newPurchaseOrderModal('${s.fornecedor_id}')">➕ Comprar deste</button>
+                  <button class="btn danger" style="padding:4px 8px;font-size:12px" onclick="unlinkProductSupplier('${pid}','${s.fornecedor_id}',parseJsonArg('${jsonArg(pnome)}'))">Desvincular</button>
+                </td>
+              </tr>
+            `).join('') || '<tr><td colspan="5">Nenhum fornecedor vinculado a este produto ainda. Clique no botão acima para associar.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+      <div class="actions" style="margin-top:14px;justify-content:flex-end">
+        <button class="btn" onclick="closeModal()">Fechar</button>
+      </div>
+    `, '800px');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function unlinkProductSupplier(pid, fid, pnome) {
+  if (!confirm('Remover o vínculo deste fornecedor com o produto?')) return;
+  try {
+    await api(`/api/products/${pid}/suppliers/${fid}`, { method: 'DELETE' });
+    toast('Vínculo removido com sucesso');
+    productSuppliersModal(pid, pnome);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function linkSupplierToProductModal(pid, pnome) {
+  let suppliers = [];
+  try {
+    const res = await api('/api/suppliers');
+    suppliers = res.items || [];
+  } catch (e) {
+    toast('Erro ao carregar lista de fornecedores: ' + (e.message || e), true);
+    return;
+  }
+
+  if (!suppliers.length) {
+    toast('Nenhum fornecedor ativo encontrado. Cadastre um fornecedor primeiro no menu "Fornecedores".', true);
+    return;
+  }
+
+  window._linkSuppliersList = suppliers;
+
+  modal(`Associar Fornecedor ao Produto — ${esc(pnome)}`, `
+    <form id="linkSuppForm" style="display:flex;flex-direction:column;gap:14px" onsubmit="return false;">
+      <div class="card po-card">
+        <label>
+          1. Selecione o Fornecedor <span class="po-req-star">*</span>
+        </label>
+        <input id="linkSuppSearch" class="po-input" placeholder="🔍 Digite o nome, CNPJ ou cidade do fornecedor..." oninput="filterSupplierForLink(this.value)" autocomplete="off">
+        <select id="linkSuppSelect" name="fornecedor_id" size="6" style="margin-top:4px;width:100%;font-size:13.5px;padding:8px;border-radius:9px;border:1.5px solid #cbd5e1;background:#ffffff;color:#17233d;font-weight:600;box-sizing:border-box" onchange="onLinkSupplierSelectChange(this.value)">
+          <option value="" disabled selected>-- Clique em um fornecedor abaixo para selecionar --</option>
+          ${suppliers.map(s => `<option value="${s.id}" data-text="${esc(normSearch((s.nome || '') + ' ' + (s.cnpj_cpf || '') + ' ' + (s.cidade || '')))}">${esc(s.nome)} — Prazo médio: ${s.lead_time_padrao_dias || 5}d ${s.telefone_whatsapp ? ' · ' + esc(s.telefone_whatsapp) : ''}</option>`).join('')}
+        </select>
+        <div id="linkSuppSelectedBox" style="margin-top:4px;padding:10px 14px;background:#f0fdf4;border:1.5px solid #86efac;border-radius:9px;display:none">
+          <div style="font-weight:800;color:#166534;font-size:14px" id="linkSuppSelectedTitle"></div>
+          <div style="font-size:12.5px;color:#15803d;margin-top:3px;font-weight:600" id="linkSuppSelectedDetails"></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:stretch">
+        <div class="card po-card">
+          <label style="min-height:22px">
+            2. Custo de Aquisição (R$) <span class="po-req-star">*</span>
+          </label>
+          <input id="linkSuppCusto" name="custo_aquisicao" type="number" step="0.01" min="0" placeholder="0.00" class="po-input">
+          <small class="muted">Preço que o fornecedor cobra por este produto.</small>
+        </div>
+        <div class="card po-card">
+          <label style="min-height:22px">
+            Código / Referência no Fornecedor (opcional)
+          </label>
+          <input name="codigo_referencia_fornecedor" placeholder="Ex: REF-8812" class="po-input">
+          <small class="muted">Código deste item na nota fiscal do fornecedor.</small>
+        </div>
+        <div class="card po-card">
+          <label style="min-height:22px">
+            Prazo de Entrega Específico (dias)
+          </label>
+          <input id="linkSuppLeadTime" name="lead_time_dias" type="number" min="1" placeholder="Em branco usa o padrão do fornecedor" class="po-input">
+          <small class="muted">Prazo em dias corridos para recebimento.</small>
+        </div>
+        <div class="card po-card">
+          <label style="min-height:22px">
+            Lote Mínimo de Compra (unidades)
+          </label>
+          <input name="quantidade_minima_compra" type="number" min="1" value="1" class="po-input">
+          <small class="muted">Quantidade mínima exigida por pedido.</small>
+        </div>
+      </div>
+
+      <div class="actions" style="margin-top:6px;display:flex;justify-content:space-between;align-items:center">
+        <button type="button" class="btn po-btn-cancel" onclick="productSuppliersModal('${pid}',parseJsonArg('${jsonArg(pnome)}'))">← Voltar</button>
+        <button id="linkSuppSubmitBtn" type="button" class="btn primary" style="font-weight:800;padding:12px 22px;font-size:15px" onclick="submitLinkSupplierToProduct('${pid}',parseJsonArg('${jsonArg(pnome)}'))">Confirmar Associação</button>
+      </div>
+    </form>
+  `, '820px');
+}
+
+function onLinkSupplierSelectChange(val) {
+  if (!val || !window._linkSuppliersList) return;
+  const supp = window._linkSuppliersList.find(s => String(s.id) === String(val));
+  if (!supp) return;
+  const box = document.getElementById('linkSuppSelectedBox');
+  const title = document.getElementById('linkSuppSelectedTitle');
+  const details = document.getElementById('linkSuppSelectedDetails');
+  const ltInput = document.getElementById('linkSuppLeadTime');
+  if (box && title && details) {
+    box.style.display = 'block';
+    title.textContent = '✓ ' + supp.nome;
+    details.textContent = `Contato: ${supp.contato_nome || supp.telefone_whatsapp || '—'} | Prazo Padrão: ${supp.lead_time_padrao_dias || 5} dias`;
+  }
+  if (ltInput && !ltInput.value) {
+    ltInput.value = supp.lead_time_padrao_dias || 5;
+  }
+}
+
+function filterSupplierForLink(q) {
+  const sq = normSearch(q).trim();
+  const select = document.getElementById('linkSuppSelect');
+  if (!select) return;
+  const opts = select.querySelectorAll('option');
+  let firstMatch = null;
+  let matchCount = 0;
+  opts.forEach(opt => {
+    if (!opt.value) return;
+    const match = !sq || (opt.dataset.text || '').includes(sq);
+    opt.hidden = !match;
+    if (match) {
+      matchCount++;
+      if (!firstMatch) firstMatch = opt;
+    }
+  });
+  if (sq && matchCount === 1 && firstMatch) {
+    select.value = firstMatch.value;
+    onLinkSupplierSelectChange(firstMatch.value);
+  }
+}
+
+async function submitLinkSupplierToProduct(pid, pnome) {
+  const form = document.getElementById('linkSuppForm');
+  if (!form) return;
+  const b = Object.fromEntries(new FormData(form));
+  const select = document.getElementById('linkSuppSelect');
+  const fornecedorId = b.fornecedor_id || (select ? select.value : '');
+
+  if (!fornecedorId) {
+    toast('Selecione um fornecedor da lista.', true);
+    if (select) select.focus();
+    return;
+  }
+
+  const custo = Number(String(b.custo_aquisicao || '').replace(',', '.'));
+  if (isNaN(custo) || custo <= 0) {
+    toast('Informe o Custo de Aquisição do produto (deve ser maior que zero).', true);
+    const cInput = document.getElementById('linkSuppCusto');
+    if (cInput) cInput.focus();
+    return;
+  }
+
+  const btn = document.getElementById('linkSuppSubmitBtn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Salvando Associação...';
+  }
+
+  try {
+    await api(`/api/products/${pid}/suppliers`, {
+      method: 'POST',
+      body: JSON.stringify({
+        fornecedor_id: fornecedorId,
+        custo_aquisicao: custo,
+        codigo_referencia_fornecedor: b.codigo_referencia_fornecedor ? String(b.codigo_referencia_fornecedor).trim() : null,
+        lead_time_dias: b.lead_time_dias ? Number(b.lead_time_dias) : null,
+        quantidade_minima_compra: Number(b.quantidade_minima_compra || 1)
+      })
+    });
+    toast('Fornecedor associado com sucesso ao produto!');
+    productSuppliersModal(pid, pnome);
+  } catch (err) {
+    toast('Erro ao associar fornecedor: ' + (err.message || err), true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Confirmar Associação';
+    }
+  }
+}
+
+/* ================================================================
+   MÓDULO: GESTÃO DE RECEBIMENTO DE MERCADORIAS (DOCA & INBOUND)
+   ================================================================ */
+async function inbound(v) {
+  const [summary, res] = await Promise.all([
+    api('/api/inbound/summary'),
+    api('/api/purchases')
+  ]);
+  window._inboundSummary = summary;
+  window._purchasesData = res.items || [];
+
+  v.innerHTML = `
+    <div class="panel">
+      <div class="panel-title">
+        <div>
+          <h3>Doca de Compra e Recebimento de Mercadorias</h3>
+          <p class="muted">Gestão de compras, prazos de entrega determinados por fornecedor e conferência de entrada.</p>
+        </div>
+        <div class="actions">
+          <button class="btn" onclick="show('suppliers')">🏢 Fornecedores</button>
+          <button class="btn primary" onclick="newPurchaseOrderModal()">+ Novo Pedido de Compra</button>
+        </div>
+      </div>
+      <div class="grid" style="margin-top:14px;margin-bottom:14px">
+        <div class="card kpi">
+          <div class="l">🚚 Aguardando Chegada</div>
+          <div class="v">${summary.aguardando}</div>
+        </div>
+        <div class="card kpi">
+          <div class="l">🟡 Chegando Hoje</div>
+          <div class="v" style="color:#f59e0b">${summary.hoje}</div>
+        </div>
+        <div class="card kpi">
+          <div class="l">🔴 Entregas Atrasadas</div>
+          <div class="v" style="color:#ef4444">${summary.atrasados}</div>
+        </div>
+        <div class="card kpi">
+          <div class="l">�
+ Recebidos no Mês</div>
+          <div class="v" style="color:#22c55e">${summary.recebidosMes}</div>
+        </div>
+        <div class="card kpi">
+          <div class="l">💰 Reposição no Mês</div>
+          <div class="v" style="font-size:20px">${brl(summary.valorMes)}</div>
+        </div>
+      </div>
+      <div class="actions" style="margin-top:16px;margin-bottom:12px;justify-content:space-between">
+        <div style="display:flex;gap:10px;align-items:center;flex:1;max-width:600px">
+          <input id="inboundSearch" class="search" placeholder="Buscar por pedido PC-..., fornecedor ou NF..." oninput="filterInbound()">
+          <select id="inboundStatusFilter" class="field-input" onchange="filterInbound()">
+            <option value="ALL">Todos os status</option>
+            <option value="PENDENTES">Em Aberto (Aguardando/Em Trânsito)</option>
+            <option value="CONFIRMADO">Confirmados</option>
+            <option value="A_CAMINHO">A Caminho (Em Trânsito)</option>
+            <option value="RECEBIDO_PARCIAL">Recebimento Parcial</option>
+            <option value="CONCLUIDO">Concluídos</option>
+            <option value="ATRASADOS">Atrasados</option>
+          </select>
+        </div>
+      </div>
+      <div id="inboundTableWrap" class="tablewrap">
+        ${renderInboundTable(window._purchasesData)}
+      </div>
+    </div>
+  `;
+}
+
+function renderInboundTable(list) {
+  if (!list.length) return `<div class="empty-state">Nenhum pedido de compra encontrado. Clique em "+ Novo Pedido de Compra".</div>`;
+  return `
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Pedido Compra</th>
+          <th>Fornecedor</th>
+          <th>Emissão</th>
+          <th>Previsão de Entrega</th>
+          <th>Status</th>
+          <th>Itens / Qtd</th>
+          <th>Valor Total</th>
+          <th>NF</th>
+          <th>Ações</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${list.map(c => {
+    let leadBadge = '';
+    if (c.lead_status === 'ATRASADO') leadBadge = `<span class="badge badge-lead-late">🔴 Atrasado (${Math.abs(c.diff_dias)}d)</span>`;
+    else if (c.lead_status === 'HOJE') leadBadge = `<span class="badge badge-lead-today">🟡 Chega Hoje</span>`;
+    else if (c.lead_status === 'NO_PRAZO') leadBadge = `<span class="badge badge-lead-ontime">🟢 Em ${c.diff_dias}d (${new Date(c.previsao_entrega).toLocaleDateString('pt-BR')})</span>`;
+    else if (c.lead_status === 'CONCLUIDO') leadBadge = `<span class="badge status-concluido">✓ Entregue</span>`;
+    else leadBadge = `<span class="badge">Cancelado</span>`;
+
+    const isOpen = (c.status !== 'CONCLUIDO' && c.status !== 'CANCELADO');
+
+    return `
+            <tr>
+              <td><strong style="color:var(--xv-orange);cursor:pointer" onclick="purchaseDetailModal('${c.id}')">${esc(c.numero)}</strong></td>
+              <td><strong>${esc(c.fornecedor_nome)}</strong></td>
+              <td>${new Date(c.data_emissao).toLocaleDateString('pt-BR')}</td>
+              <td>${leadBadge}</td>
+              <td><span class="badge status-${String(c.status).toLowerCase()}">${esc(c.status)}</span></td>
+              <td>${c.total_itens} itens (${c.total_qtd_recebida}/${c.total_qtd_pedida} un)</td>
+              <td><strong>${brl(c.valor_total)}</strong></td>
+              <td>${esc(c.numero_nota_fiscal || '—')}</td>
+              <td>
+                ${isOpen ? `<button class="btn btn-quick-receive" style="padding:6px 12px;font-size:12px" onclick="receivePurchaseOrderModal('${c.id}')">📥 Receber</button>` : ''}
+                <button class="btn" style="padding:6px 10px;font-size:12px" onclick="purchaseDetailModal('${c.id}')">Detalhes</button>
+                ${isOpen && c.status === 'CONFIRMADO' ? `<button class="btn" style="padding:6px 10px;font-size:12px" onclick="advancePurchaseStatus('${c.id}','A_CAMINHO')">🚚 Em Trânsito</button>` : ''}
+                ${isOpen ? `<button class="btn danger" style="padding:6px 10px;font-size:12px" onclick="cancelPurchaseOrder('${c.id}','${c.numero}')">Cancelar</button>` : ''}
+              </td>
+            </tr>
+          `;
+  }).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function filterInbound() {
+  const q = normSearch($('#inboundSearch')?.value).trim();
+  const st = $('#inboundStatusFilter')?.value || 'ALL';
+  const filtered = (window._purchasesData || []).filter(c => {
+    const matchText = normSearch(c.numero).includes(q) ||
+      normSearch(c.fornecedor_nome).includes(q) ||
+      normSearch(c.numero_nota_fiscal).includes(q);
+    if (!matchText) return false;
+    if (st === 'ALL') return true;
+    if (st === 'PENDENTES') return (c.status !== 'CONCLUIDO' && c.status !== 'CANCELADO');
+    if (st === 'ATRASADOS') return (c.lead_status === 'ATRASADO');
+    return (c.status === st);
+  });
+  const wrap = document.getElementById('inboundTableWrap');
+  if (wrap) wrap.innerHTML = renderInboundTable(filtered);
+}
+
+/* ================================================================
+   EMISSÃO DE PEDIDO DE COMPRA COM PRAZO DETERMINADO
+   ================================================================ */
+async function newPurchaseOrderModal(preselectedSupplierId = null) {
+  const suppliers = (await api('/api/suppliers')).items || [];
+  if (!suppliers.length) return alert('Cadastre ao menos um fornecedor antes de emitir um pedido de compra.');
+
+  modal('Novo Pedido de Compra', `
+    <form id="purchaseOrderForm" style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;align-items:stretch">
+        <div class="card po-card">
+          <label>
+            Fornecedor <span class="po-req-star">*</span>
+          </label>
+          <select id="poSupplierSelect" name="fornecedor_id" required class="po-input" onchange="onPoSupplierChange(this.value)">
+            <option value="">Selecione o Fornecedor...</option>
+            ${suppliers.map(s => `<option value="${s.id}" data-lead="${s.lead_time_padrao_dias}" ${s.id === preselectedSupplierId ? 'selected' : ''}>${esc(s.nome)} (Prazo médio: ${s.lead_time_padrao_dias}d)</option>`).join('')}
+          </select>
+        </div>
+        <div class="card po-card">
+          <label>
+            Prazo de Entrega (ETA) <span class="po-req-star">*</span>
+          </label>
+          <input id="poPrevisaoInput" name="previsao_entrega" type="date" required class="po-input">
+        </div>
+        <div class="card po-card">
+          <label>
+            Número da Nota Fiscal (opcional)
+          </label>
+          <input name="numero_nota_fiscal" placeholder="Ex: NF-e 45291" class="po-input">
+        </div>
+      </div>
+      <div class="card po-card">
+        <label>
+          Observações do Pedido (opcional)
+        </label>
+        <input name="observacoes" placeholder="Condições de frete, transportadora ou instruções de descarga..." class="po-input">
+      </div>
+
+      <div style="margin-top:10px;border-top:1.5px solid #e2e8f0;padding-top:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <h4 style="margin:0;font-size:15px;color:var(--xv-brand-navy,#061a4f);font-weight:800">📦 Itens do Pedido</h4>
+          <button type="button" class="btn po-btn-navy" onclick="addPoItemRow()">➕ Adicionar Item</button>
+        </div>
+        <div id="poItemsContainer" style="display:grid;gap:10px"></div>
+        <div style="display:flex;justify-content:flex-end;align-items:center;margin-top:14px;padding:10px 14px;background:#f8fafc;border:1px solid #dfe6ef;border-radius:9px;font-size:14px">
+          <span style="font-weight:750;color:var(--xv-brand-navy,#061a4f)">Total do Pedido:</span>
+          <strong id="poTotalDisplay" class="orange" style="color:var(--xv-brand-orange,#fd5e02)!important;font-size:19px!important;font-weight:850!important;margin-left:8px!important">R$ 0,00</strong>
+        </div>
+      </div>
+
+      <div class="actions" style="margin-top:16px;justify-content:flex-end;gap:10px">
+        <button type="button" class="btn po-btn-cancel" onclick="closeModal()">Cancelar</button>
+        <button class="btn po-btn-submit">✓ Emitir Pedido de Compra</button>
+      </div>
+    </form>
+  `, '850px');
+
+  window._currentPoSupplierProducts = [];
+  if (preselectedSupplierId) {
+    onPoSupplierChange(preselectedSupplierId);
+  }
+
+  $('#purchaseOrderForm').onsubmit = async e => {
+    e.preventDefault();
+    const rows = document.querySelectorAll('.po-item-row');
+    if (!rows.length) return alert('Adicione ao menos um item ao pedido.');
+    const itens = [];
+    rows.forEach(r => {
+      const pid = r.querySelector('.po-prod-id').value;
+      const q = Number(r.querySelector('.po-prod-qtd').value);
+      const c = Number(r.querySelector('.po-prod-custo').value);
+      if (pid && q > 0) itens.push({ produto_id: pid, quantidade: q, custo_unitario: c });
+    });
+    if (!itens.length) return alert('Preencha as quantidades dos itens.');
+
+    const b = Object.fromEntries(new FormData(e.currentTarget));
+    b.itens = itens;
+
+    try {
+      const res = await api('/api/purchases', { method: 'POST', body: JSON.stringify(b) });
+      closeModal();
+      toast(`Pedido de Compra ${res.item.numero} emitido com sucesso!`);
+      show('inbound');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+}
+
+async function onPoSupplierChange(fid) {
+  if (!fid) return;
+  const sel = $('#poSupplierSelect');
+  const opt = sel.selectedOptions[0];
+  const lead = Number(opt?.dataset?.lead || 5);
+  const targetDate = new Date(Date.now() + (lead * 86400000)).toISOString().slice(0, 10);
+  if ($('#poPrevisaoInput')) $('#poPrevisaoInput').value = targetDate;
+
+  try {
+    const res = await api(`/api/suppliers/${fid}/products`);
+    window._currentPoSupplierProducts = res.items || [];
+    $('#poItemsContainer').innerHTML = '';
+    if (window._currentPoSupplierProducts.length) {
+      addPoItemRow();
+    } else {
+      $('#poItemsContainer').innerHTML = `<p class="muted">Este fornecedor ainda não tem produtos vinculados no catálogo. Você pode vincular os produtos no menu "Fornecedores" ou digitar manualmente.</p>`;
+    }
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function addPoItemRow() {
+  const container = document.getElementById('poItemsContainer');
+  if (!container) return;
+  const prods = window._currentPoSupplierProducts || [];
+  const row = document.createElement('div');
+  row.className = 'po-item-row';
+
+  row.innerHTML = `
+    <div class="field" style="display:flex;flex-direction:column;gap:6px">
+      <label>Produto <span class="po-req-star">*</span></label>
+      <select class="po-prod-id po-input" onchange="onPoProdSelect(this)" required>
+        <option value="">Selecione o produto...</option>
+        ${prods.map(p => `<option value="${p.produto_id}" data-cost="${p.custo_aquisicao}">${esc(p.produto_nome)} (${esc(p.produto_sku || '-')})</option>`).join('')}
+      </select>
+    </div>
+    <div class="field" style="display:flex;flex-direction:column;gap:6px">
+      <label>Quantidade <span class="po-req-star">*</span></label>
+      <input type="number" min="1" value="10" class="po-prod-qtd po-input" oninput="calcPoTotal()" required>
+    </div>
+    <div class="field" style="display:flex;flex-direction:column;gap:6px">
+      <label>Custo Unit. (R$) <span class="po-req-star">*</span></label>
+      <input type="number" step="0.01" min="0" value="0.00" class="po-prod-custo po-input" oninput="calcPoTotal()" required>
+    </div>
+    <div style="display:flex;align-items:flex-end">
+      <button type="button" class="btn po-btn-delete" title="Remover item" onclick="this.closest('.po-item-row').remove();calcPoTotal()">🗑</button>
+    </div>
+  `;
+  container.appendChild(row);
+  calcPoTotal();
+}
+
+function onPoProdSelect(sel) {
+  const row = sel.closest('.po-item-row');
+  const opt = sel.selectedOptions[0];
+  const cost = Number(opt?.dataset?.cost || 0);
+  if (row) {
+    const costInput = row.querySelector('.po-prod-custo');
+    if (costInput) costInput.value = cost.toFixed(2);
+    calcPoTotal();
+  }
+}
+
+function calcPoTotal() {
+  let total = 0;
+  document.querySelectorAll('.po-item-row').forEach(r => {
+    const q = Number(r.querySelector('.po-prod-qtd')?.value || 0);
+    const c = Number(r.querySelector('.po-prod-custo')?.value || 0);
+    total += (q * c);
+  });
+  const el = document.getElementById('poTotalDisplay');
+  if (el) el.textContent = brl(total);
+}
+
+/* ================================================================
+   RECEBIMENTO DE MERCADORIAS (CONFERÊNCIA & ENTRADA NO ESTOQUE)
+   ================================================================ */
+async function receivePurchaseOrderModal(cid) {
+  try {
+    const res = await api('/api/purchases/' + cid);
+    const c = res.compra;
+    const itens = res.itens || [];
+
+    modal(`Recebimento na Doca — ${esc(c.numero)}`, `
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div>
+            <h3 style="margin:0">${esc(c.fornecedor_nome)}</h3>
+            <p class="muted" style="margin:4px 0 0">
+              Emissão: ${new Date(c.data_emissao).toLocaleDateString('pt-BR')} · 
+              Previsão ETA: <strong>${new Date(c.previsao_entrega).toLocaleDateString('pt-BR')}</strong> ·
+              Total Previsto: <strong>${brl(c.valor_total)}</strong>
+            </p>
+          </div>
+          <button type="button" class="btn btn-quick-receive" onclick="executeQuickReceive('${cid}')">
+            ⚡ Receber Tudo Conforme Pedido
+          </button>
+        </div>
+      </div>
+
+      <form id="receiveForm" class="form">
+        <div class="field">
+          <label>Número da Nota Fiscal (NF-e)</label>
+          <input name="numero_nota_fiscal" class="field-input" placeholder="Ex: 001.284.992" value="${esc(c.numero_nota_fiscal || '')}">
+        </div>
+        <div class="field">
+          <label>Observação da Doca / Lacre / Avarias</label>
+          <input name="observacao" class="field-input" placeholder="Ex: Carga descarregada sem avarias">
+        </div>
+
+        <div style="grid-column:1/-1;margin-top:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <h4 style="margin:0">Conferência Física dos Itens</h4>
+            <span class="muted" style="font-size:12px">Conferência com leitor óptico USB ou manual:</span>
+          </div>
+
+          <div class="pdv-barcode-tools" style="background:#f8fafc;border:1px solid #e2e8f0;margin-bottom:12px">
+            <div class="pdv-barcode-row">
+              <button type="button" id="inboundBarcodeButton" class="btn" onclick="toggleInboundBarcode()">▣ Ler código de barras</button>
+              <div class="field">
+                <label style="color:#000;font-size:12px;font-weight:700">Quantidade por bipe</label>
+                <input id="inboundBarcodeQty" class="field-input" type="number" min="1" max="99999" step="1" value="1" inputmode="numeric" style="padding:7px;height:36px;background:#fff;color:#000;border:1px solid #cbd5e1">
+              </div>
+            </div>
+            <div id="inboundBarcodeStatus" class="muted" style="font-size:12px;margin-top:6px;color:#000">Leitor opcional. Conecte leitor físico USB/Bluetooth para bipagem contínua.</div>
+            <input id="barcodeReceiveInput" class="pdv-barcode-input" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Clique em Ler código de barras para bipagem contínua" onkeydown="onBarcodeReceiveKey(event, '${cid}')" style="background:#fff;color:#000;border:1px solid #cbd5e1">
+          </div>
+
+          <div class="tablewrap" style="max-height:360px">
+            <table class="table" id="receiveItemsTable">
+              <thead>
+                <tr>
+                  <th>Produto</th>
+                  <th>Cód. Barras</th>
+                  <th>Pedido</th>
+                  <th>Já Recebido</th>
+                  <th>Falta</th>
+                  <th style="width:140px">Receber Agora</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${itens.map(it => {
+      const saldoFalta = Math.max(0, Number(it.quantidade_pedida) - Number(it.quantidade_recebida));
+      return `
+                    <tr data-product-id="${it.produto_id}" data-barcode="${esc(it.codigo_barras || '')}">
+                      <td>
+                        <strong>${esc(it.produto_nome)}</strong><br>
+                        <small class="muted">SKU: ${esc(it.produto_sku || '-')} · Saldo Atual: ${it.quantidade_disponivel || 0}</small>
+                      </td>
+                      <td>${esc(it.codigo_barras || '—')}</td>
+                      <td>${it.quantidade_pedida} un</td>
+                      <td>${it.quantidade_recebida} un</td>
+                      <td><span class="badge ${saldoFalta > 0 ? 'badge-lead-today' : ''}">${saldoFalta} un</span></td>
+                      <td>
+                        <input type="number" min="0" max="${saldoFalta}" value="${saldoFalta}" class="field-input receive-qty-input" data-item-id="${it.id}" data-prod-id="${it.produto_id}" style="width:100px;text-align:center;padding:6px">
+                      </td>
+                    </tr>
+                  `;
+    }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="actions" style="grid-column:1/-1;margin-top:14px;justify-content:flex-end">
+          <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+          <button class="btn primary">Confirmar Entrada no Estoque</button>
+        </div>
+      </form>
+    `, '900px');
+
+    $('#receiveForm').onsubmit = async e => {
+      e.preventDefault();
+      const b = Object.fromEntries(new FormData(e.currentTarget));
+      const itensPayload = [];
+      document.querySelectorAll('.receive-qty-input').forEach(inp => {
+        const q = Number(inp.value || 0);
+        if (q > 0) itensPayload.push({ produto_id: inp.dataset.prodId, id: inp.dataset.itemId, quantidade_recebida: q });
+      });
+
+      if (!itensPayload.length) return alert('Informe ao menos uma quantidade a receber.');
+
+      try {
+        const out = await api(`/api/purchases/${cid}/receive`, {
+          method: 'POST',
+          body: JSON.stringify({
+            numero_nota_fiscal: b.numero_nota_fiscal,
+            observacao: b.observacao,
+            itens: itensPayload
+          })
+        });
+        closeModal();
+        toast(`Recebimento concluído! ${out.total_recebido} unidades deram entrada imediata no estoque.`);
+        Realtime.emit('stock_changed');
+        Realtime.emit('purchases_changed');
+        show('inbound');
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function executeQuickReceive(cid) {
+  if (!confirm('Confirmar recebimento de 100% dos itens da compra?\n\nO saldo físico de todos os produtos dará entrada imediata no estoque.')) return;
+  try {
+    const nf = prompt('Número da Nota Fiscal (opcional):', '') || '';
+    const out = await api(`/api/purchases/${cid}/receive`, {
+      method: 'POST',
+      body: JSON.stringify({
+        receber_tudo: true,
+        numero_nota_fiscal: nf
+      })
+    });
+    closeModal();
+    toast(`Sucesso! Compra finalizada e estoque atualizado com +${out.total_recebido} unidades!`);
+    Realtime.emit('stock_changed');
+    Realtime.emit('purchases_changed');
+    show('inbound');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+window.inboundBarcodeActive = false;
+
+function toggleInboundBarcode() {
+  const input = $('#barcodeReceiveInput');
+  const button = $('#inboundBarcodeButton');
+  const status = $('#inboundBarcodeStatus');
+  if (!input || !button) return;
+  const active = input.dataset.active === '1';
+  input.dataset.active = active ? '0' : '1';
+  window.inboundBarcodeActive = !active;
+  button.classList.toggle('good', !active);
+  button.textContent = active ? '▣ Ler código de barras' : '■ Leitor ativo — bipagem contínua';
+  if (status) {
+    status.textContent = active
+      ? 'Leitor desativado. Clique para ativar.'
+      : 'Leitor contínuo ATIVO. Pode conferir produtos seguidos com o leitor físico USB sem clicar novamente.';
+  }
+  if (!active) {
+    input.value = '';
+    input.focus();
+  }
+}
+
+if (!window._inboundBarcodeGlobalListener) {
+  window._inboundBarcodeGlobalListener = true;
+  window.addEventListener('keydown', e => {
+    if (!window.inboundBarcodeActive) return;
+    const input = $('#barcodeReceiveInput');
+    if (!input || input.dataset.active !== '1') return;
+    const activeEl = document.activeElement;
+    const tag = activeEl ? activeEl.tagName.toLowerCase() : '';
+    const id = activeEl ? activeEl.id : '';
+    if ((tag === 'input' || tag === 'textarea' || tag === 'select') && id !== 'barcodeReceiveInput') return;
+    if (activeEl !== input) input.focus();
+  });
+}
+
+async function onBarcodeReceiveKey(e, cid) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const input = e.currentTarget || e.target;
+  const code = (input?.value || '').trim();
+  if (!code) return;
+
+  const qtyInput = $('#inboundBarcodeQty');
+  const qty = Math.max(1, Math.min(99999, Number(qtyInput?.value || 1)));
+  if (!Number.isInteger(qty)) {
+    toast('Quantidade inválida.', true);
+    qtyInput?.focus();
+    return;
+  }
+
+  try {
+    const res = await api(`/api/inbound/barcode?code=${encodeURIComponent(code)}${cid ? `&compra_id=${encodeURIComponent(cid)}` : ''}`);
+    const item = res.item;
+
+    const row = document.querySelector(`tr[data-product-id="${item.produto_id}"]`) || document.querySelector(`tr[data-barcode="${code}"]`);
+    if (row) {
+      const inp = row.querySelector('.receive-qty-input');
+      if (inp) {
+        const max = Number(inp.max || 9999);
+        const cur = Number(inp.value || 0);
+        if (cur >= max && max > 0) {
+          toast(`Quantidade total de "${item.produto_nome}" já conferida (${cur}/${max})!`, true);
+        } else {
+          const novoValor = Math.min(max, cur + qty);
+          inp.value = novoValor;
+          row.classList.add('receive-row-highlight');
+          setTimeout(() => row.classList.remove('receive-row-highlight'), 1000);
+          toast(`✓ +${qty} bipado(s): ${item.produto_nome} (${novoValor}/${max})`);
+        }
+      }
+    } else {
+      toast(`Item "${item.produto_nome}" não encontrado na tabela de conferência!`, true);
+    }
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    if (input && (input.dataset.active === '1' || window.inboundBarcodeActive)) {
+      input.value = '';
+      input.focus();
+    } else if (input) {
+      input.value = '';
+    }
+  }
+}
+
+function formatPrevisaoEntrega(c) {
+  const dataFmt = c.previsao_entrega ? new Date(c.previsao_entrega + (c.previsao_entrega.includes('T') ? '' : 'T12:00:00')).toLocaleDateString('pt-BR') : '';
+  if (c.lead_status === 'NO_PRAZO') return `No prazo${dataFmt ? ` (${dataFmt})` : ''}`;
+  if (c.lead_status === 'HOJE') return `Hoje${dataFmt ? ` (${dataFmt})` : ''}`;
+  if (c.lead_status === 'ATRASADO') return `Atrasado (${Math.abs(c.diff_dias || 0)}d)${dataFmt ? ` (${dataFmt})` : ''}`;
+  if (c.lead_status === 'CONCLUIDO') return `Entregue${c.data_conclusao ? ` (${new Date(c.data_conclusao).toLocaleDateString('pt-BR')})` : ''}`;
+  if (c.lead_status === 'CANCELADO') return 'Cancelado';
+  return dataFmt || c.lead_status || '—';
+}
+
+async function purchaseDetailModal(cid) {
+  try {
+    const res = await api('/api/purchases/' + cid);
+    const c = res.compra;
+    const itens = res.itens || [];
+    modal(`Detalhe da Compra — ${esc(c.numero)}`, `
+      <div class="grid" style="margin-bottom:14px">
+        <div class="card"><small class="muted">Fornecedor</small><h3>${esc(c.fornecedor_nome)}</h3><small>${esc(c.fornecedor_telefone || '')}</small></div>
+        <div class="card"><small class="muted">Status</small><h3>${esc(c.status)}</h3><small>Previsão de entrega: ${formatPrevisaoEntrega(c)}</small></div>
+        <div class="card"><small class="muted">Valor Total</small><h3 class="orange">${brl(c.valor_total)}</h3><small>NF: ${esc(c.numero_nota_fiscal || 'S/N')}</small></div>
+      </div>
+      <div class="tablewrap">
+        <table class="table">
+          <thead><tr><th>Produto</th><th>Pedida</th><th>Recebida</th><th>Custo Unit.</th><th>Subtotal</th></tr></thead>
+          <tbody>
+            ${itens.map(it => `
+              <tr>
+                <td><strong>${esc(it.produto_nome)}</strong></td>
+                <td>${it.quantidade_pedida} un</td>
+                <td><strong style="color:${it.quantidade_recebida >= it.quantidade_pedida ? '#22c55e' : '#f59e0b'}">${it.quantidade_recebida} un</strong></td>
+                <td>${brl(it.custo_unitario)}</td>
+                <td>${brl(it.subtotal)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="actions" style="margin-top:14px;justify-content:flex-end">
+        <button class="btn" onclick="closeModal()">Fechar</button>
+      </div>
+    `, '750px');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function advancePurchaseStatus(cid, status) {
+  try {
+    await api(`/api/purchases/${cid}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+    toast('Status da compra atualizado');
+    show('inbound');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function cancelPurchaseOrder(cid, numero) {
+  const motivo = prompt(`Confirmar cancelamento da compra ${numero}?\n\nDigite o motivo (opcional):`, '');
+  if (motivo === null) return;
+  try {
+    await api(`/api/purchases/${cid}/cancel`, { method: 'POST', body: JSON.stringify({ motivo }) });
+    toast(`Compra ${numero} cancelada`);
+    show('inbound');
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+

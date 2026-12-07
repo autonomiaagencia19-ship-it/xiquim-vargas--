@@ -8609,12 +8609,12 @@ body[data-role="Motorista"] .mobile-nav .btn.driver-logout-btn,
   bottom: 12px;
   z-index: 40;
   margin-top: 20px;
-  padding: 14px 18px;
+  padding: 12px 18px;
   border-radius: 14px;
-  background: #061a4f;
-  color: #ffffff;
-  border: 1px solid #1e3a8a;
-  box-shadow: 0 12px 28px rgba(6, 26, 79, 0.28);
+  background: #ffffff;
+  color: #17233d;
+  border: 1px solid #dce4ef;
+  box-shadow: 0 8px 24px rgba(6, 26, 79, 0.08);
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -8623,15 +8623,41 @@ body[data-role="Motorista"] .mobile-nav .btn.driver-logout-btn,
 }
 
 .web-exp-action-summary {
-  color: #ffffff;
-  font-weight: 600;
+  color: #17233d;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.web-exp-action-summary strong:not(.orange) {
+  color: #061a4f;
+}
+
+.web-exp-action-summary .orange {
+  color: var(--xv-orange, #fd5e02);
 }
 
 .web-exp-action-buttons {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
+}
+
+.web-exp-action-buttons .btn {
+  background: #ffffff;
+  color: var(--xv-brand-navy, #061a4f);
+  border: 1px solid #dce4ef;
+}
+
+.web-exp-action-buttons .btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+#btnWebExpMakeRoute,
+#btnWebExpCompleteDirect {
+  font-weight: 800;
+  font-size: 13px;
 }
 
 @media (max-width: 960px) {
