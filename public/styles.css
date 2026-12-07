@@ -7841,3 +7841,1070 @@ body[data-role="Motorista"] .mobile-nav .btn.driver-logout-btn,
   font-size: 12.5px;
   font-weight: 600;
 }
+
+/* Loja Online — Modalidades, Conferência de Endereço, Previsão Real, Retirada e Feriados */
+.store-delivery-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.store-delivery-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #061a4f;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  font-size: 16px;
+  line-height: 1.3;
+}
+
+.store-delivery-mode-card:hover {
+  border-color: #fd5e02;
+}
+
+.store-delivery-mode-card.active {
+  background: #fff7ed;
+  border-color: #f45a08;
+  box-shadow: 0 4px 14px rgba(244, 90, 8, 0.16);
+}
+
+.store-mode-icon {
+  font-size: 22px;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.store-mode-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.store-mode-text strong {
+  font-size: 16px;
+  font-weight: 800;
+  color: #061a4f;
+}
+
+.store-delivery-mode-card.active .store-mode-text strong {
+  color: #c2410c;
+}
+
+.store-mode-text small {
+  font-size: 16px;
+  color: #475569;
+  font-weight: 500;
+}
+
+.store-location-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid #061a4f;
+  color: #0f172a;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.store-location-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  color: #061a4f;
+}
+
+.store-location-line {
+  font-size: 16px;
+  color: #1e293b;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+
+.store-change-address-btn {
+  padding: 6px 12px;
+  font-size: 16px;
+  font-weight: 700;
+  background: #ffffff;
+  color: #061a4f;
+  border: 1px solid #94a3b8;
+  border-radius: 8px;
+}
+
+.store-change-address-btn:hover {
+  border-color: #f45a08;
+  color: #c2410c;
+}
+
+.store-forecast-banner {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-left: 4px solid #047857;
+  color: #064e3b;
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.store-forecast-banner--loading {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  border-left-color: #061a4f;
+  color: #1e293b;
+}
+
+.store-forecast-banner--muted {
+  background: #fffbeb;
+  border-color: #fde68a;
+  border-left-color: #d97706;
+  color: #78350f;
+}
+
+.store-forecast-banner--failopen {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  border-left-color: #475569;
+  color: #1e293b;
+}
+
+.store-forecast-date {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.store-forecast-rule {
+  font-size: 16px;
+  margin-top: 4px;
+}
+
+.store-inline-link-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: #c2410c;
+  font-size: 16px;
+  font-weight: 800;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.store-pickup-card {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #fff7ed;
+  border: 1.5px solid #fdba74;
+  border-left: 4px solid #f45a08;
+  color: #0f172a;
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.store-pickup-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: #061a4f;
+  margin-bottom: 8px;
+}
+
+.store-pickup-row {
+  display: grid;
+  gap: 2px;
+  margin-top: 6px;
+  font-size: 16px;
+  color: #1e293b;
+}
+
+.store-pickup-row strong {
+  color: #061a4f;
+}
+
+.store-holiday-alert {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  border-left: 4px solid #dc2626;
+  color: #7f1d1d;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.store-holiday-alert ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.store-bairro-preview {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  border-left: 4px solid #f45a08;
+  color: #061a4f;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.store-bairro-preview-detail {
+  color: #334155;
+  font-weight: 500;
+}
+
+.store-badge-pickup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 16px;
+  font-weight: 700;
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fdba74;
+}
+
+.store-order-pickup-info {
+  margin: 8px 0;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  border-left: 3px solid #f45a08;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 16px;
+  color: #061a4f;
+  line-height: 1.4;
+}
+
+.store-order-forecast-info {
+  margin: 8px 0;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #10b981;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #0f172a;
+  line-height: 1.4;
+}
+
+.store-order-forecast-info strong {
+  color: #047857;
+}
+
+.store-order-forecast-info span {
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+@media (max-width: 520px) {
+  .store-delivery-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   Bloco 4 — Torre de Controle: Cronograma, Regras, Feriados e Expedição Web
+   ========================================================================== */
+
+.cronograma-day-inactive {
+  opacity: 0.74;
+  border-style: dashed !important;
+  background: #f8fafc !important;
+  transition: opacity 0.16s ease, border-color 0.16s ease;
+}
+
+.cronograma-day-inactive:hover,
+.cronograma-day-inactive:focus-within {
+  opacity: 0.96;
+}
+
+.cronograma-inactive-badge {
+  background: #f1f5f9 !important;
+  color: #475569 !important;
+  border: 1px solid #cbd5e1 !important;
+  font-weight: 700;
+}
+
+.cronograma-day-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #061a4f;
+  font-weight: 700;
+  user-select: none;
+}
+
+.cronograma-day-toggle input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #082b78;
+  cursor: pointer;
+  margin: 0;
+}
+
+.cronograma-coverage-alert {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  border-left: 4px solid #fd5e02;
+  color: #061a4f;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cronograma-coverage-warn {
+  background: #fef2f2;
+  border-color: #fecaca;
+  border-left-color: #ef4444;
+  color: #991b1b;
+}
+
+.cronograma-uncovered-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cronograma-uncovered-chip {
+  background: #ffffff;
+  color: #9a3412;
+  border: 1px solid #fdba74;
+  font-weight: 700;
+}
+
+.cronograma-rules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.cronograma-rule-card {
+  background: #ffffff;
+  border: 1px solid #dce4ef;
+  border-top: 3px solid #082b78;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.cronograma-rule-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  color: #061a4f;
+}
+
+/* Calendário Mensal Real de Feriados (seguro sob regra global 16px) */
+.holiday-panel-layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 1.25fr) minmax(280px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.holiday-calendar-box {
+  background: #ffffff;
+  border: 1px solid #dce4ef;
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.holiday-calendar-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.holiday-cal-nav-group {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.holiday-cal-title {
+  color: #061a4f;
+  font-weight: 800;
+}
+
+.holiday-calendar-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
+}
+
+.holiday-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(46px, 1fr));
+  gap: 6px;
+  min-width: 360px;
+}
+
+.holiday-weekday-head {
+  text-align: center;
+  font-weight: 800;
+  color: #061a4f;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  padding: 6px 2px;
+  line-height: 1.2;
+}
+
+.holiday-day-cell {
+  position: relative;
+  min-height: 48px;
+  padding: 6px 4px;
+  border-radius: 8px;
+  border: 1px solid #dce4ef;
+  background: #ffffff;
+  color: #061a4f;
+  font-weight: 700;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.holiday-day-cell:hover {
+  border-color: #082b78;
+  transform: translateY(-1px);
+}
+
+.holiday-day-empty {
+  background: transparent;
+  border-color: transparent;
+  cursor: default;
+  pointer-events: none;
+}
+
+.holiday-day-inactive-day {
+  background: #f1f5f9;
+  color: #64748b;
+  border-color: #e2e8f0;
+}
+
+.holiday-day-today {
+  border: 2px solid #fd5e02 !important;
+  box-shadow: 0 0 0 2px rgba(253, 94, 2, 0.16);
+}
+
+.holiday-day-active {
+  background: #fef2f2 !important;
+  border-color: #ef4444 !important;
+  color: #991b1b !important;
+}
+
+.holiday-day-disabled {
+  background: #fefce8 !important;
+  border: 1px dashed #eab308 !important;
+  color: #854d0e !important;
+}
+
+.holiday-day-selected {
+  outline: 3px solid #082b78;
+  outline-offset: 1px;
+}
+
+.holiday-day-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+
+.holiday-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+  color: #334155;
+}
+
+.holiday-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.holiday-legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  display: inline-block;
+  border: 1px solid #cbd5e1;
+}
+
+.holiday-legend-swatch.swatch-today {
+  background: #fff7ed;
+  border: 2px solid #fd5e02;
+}
+
+.holiday-legend-swatch.swatch-active {
+  background: #fef2f2;
+  border-color: #ef4444;
+}
+
+.holiday-legend-swatch.swatch-disabled {
+  background: #fefce8;
+  border: 1px dashed #eab308;
+}
+
+.holiday-legend-swatch.swatch-inactive {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+.holiday-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.holiday-list-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #dce4ef;
+  border-left: 4px solid #ef4444;
+  background: #ffffff;
+}
+
+.holiday-list-item.is-disabled {
+  border-left-color: #eab308;
+  background: #fefce8;
+  opacity: 0.85;
+}
+
+.holiday-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 4ª Sub-aba: Expedição Loja Online (web_expedicao) */
+.web-exp-kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
+.web-exp-orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.web-exp-days-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.web-exp-day-card {
+  background: #ffffff;
+  border: 1px solid #dce4ef;
+  border-left: 4px solid #082b78;
+  padding: 16px;
+}
+
+.web-exp-day-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.web-exp-day-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 260px;
+}
+
+.web-exp-collapse-btn {
+  padding: 4px 10px;
+  min-width: 38px;
+  font-weight: 800;
+}
+
+.web-exp-day-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #061a4f;
+  font-weight: 700;
+}
+
+.web-exp-day-select-all input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: #082b78;
+  cursor: pointer;
+  margin: 0;
+}
+
+.web-exp-day-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.web-exp-order-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid #dce4ef;
+  background: #ffffff;
+}
+
+.web-exp-order-card.web-exp-order-today {
+  border-left: 4px solid #fd5e02;
+  background: #fffaf5;
+}
+
+.web-exp-order-card.is-selected {
+  border-color: #082b78;
+  background: #f0f6ff;
+  box-shadow: 0 0 0 2px rgba(8, 43, 120, 0.12);
+}
+
+.web-exp-order-check-wrap {
+  display: inline-flex;
+  align-items: center;
+  padding-top: 4px;
+  cursor: pointer;
+}
+
+.web-exp-order-check-wrap input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  accent-color: #082b78;
+  cursor: pointer;
+  margin: 0;
+}
+
+.web-exp-order-main {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.web-exp-order-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.web-exp-order-meta {
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.web-exp-order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.web-exp-today-pill {
+  background: #fff7ed !important;
+  color: #c2410c !important;
+  border: 1px solid #fdba74 !important;
+  font-weight: 800;
+}
+
+.web-exp-loc-ok {
+  background: #ecfdf5 !important;
+  color: #047857 !important;
+  border: 1px solid #6ee7b7 !important;
+  font-weight: 700;
+}
+
+.web-exp-loc-warn {
+  background: #fffbeb !important;
+  color: #b45309 !important;
+  border: 1px solid #fcd34d !important;
+  font-weight: 700;
+}
+
+.web-exp-pickup-section {
+  background: #fffaf5 !important;
+  border: 1px solid #fed7aa !important;
+  border-left: 4px solid #fd5e02 !important;
+}
+
+.web-exp-pickup-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.web-exp-action-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 40;
+  margin-top: 20px;
+  padding: 14px 18px;
+  border-radius: 14px;
+  background: #061a4f;
+  color: #ffffff;
+  border: 1px solid #1e3a8a;
+  box-shadow: 0 12px 28px rgba(6, 26, 79, 0.28);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.web-exp-action-summary {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.web-exp-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 960px) {
+  .holiday-panel-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   Bloco 5: Banner Discreto, Pop-up de Revisão Prioritária e Guarda Pré-Expedição
+   ========================================================================== */
+
+@keyframes webReviewBannerPulse {
+  0%, 100% {
+    box-shadow: 0 4px 14px rgba(253, 94, 2, 0.16);
+    border-color: #f59e0b;
+  }
+  50% {
+    box-shadow: 0 6px 20px rgba(253, 94, 2, 0.34);
+    border-color: #fd5e02;
+  }
+}
+
+#webReviewAlertBanner.web-review-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(100% - 32px);
+  margin: 12px 16px 0 16px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  border: 2px solid #f59e0b;
+  border-left: 6px solid #fd5e02;
+  background: linear-gradient(90deg, #fff7ed 0%, #fffbeb 100%);
+  color: #061a4f;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.4;
+  text-align: center;
+  cursor: pointer;
+  animation: webReviewBannerPulse 2.4s ease-in-out infinite;
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+#webReviewAlertBanner.web-review-banner:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(90deg, #ffedd5 0%, #fef3c7 100%);
+}
+
+#webReviewAlertModal.web-review-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(3, 10, 25, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+#webPreExpeditionGuardModal.web-pre-guard-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2050;
+  background: rgba(3, 10, 25, 0.76);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.web-review-modal-panel,
+.web-pre-guard-panel {
+  width: min(820px, 96vw);
+  max-height: 90vh;
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 16px;
+  border: 1px solid #cbd5e1;
+  border-top: 5px solid #fd5e02;
+  box-shadow: 0 28px 70px rgba(6, 26, 79, 0.38);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-size: 16px;
+}
+
+.web-pre-guard-panel {
+  border-top-color: #082b78;
+}
+
+.web-review-modal-head,
+.web-pre-guard-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 20px;
+  background: linear-gradient(135deg, #061a4f 0%, #082b78 100%);
+  color: #ffffff;
+}
+
+.web-review-modal-head h2,
+.web-pre-guard-head h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: #ffffff;
+}
+
+.web-review-modal-subtitle,
+.web-pre-guard-subtitle {
+  margin: 6px 0 0 0;
+  font-size: 16px;
+  line-height: 1.4;
+  color: #e2e8f0;
+}
+
+.web-review-modal-close {
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  font-size: 18px !important;
+  font-weight: 800;
+  min-width: 38px;
+  min-height: 38px;
+  padding: 4px 10px !important;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.web-review-modal-body,
+.web-pre-guard-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: #f8fafc;
+}
+
+.web-review-modal-item,
+.web-pre-guard-item {
+  background: #ffffff;
+  border: 1px solid #dce4ef;
+  border-left: 4px solid #fd5e02;
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 16px;
+}
+
+.web-pre-guard-item {
+  border-left-color: #082b78;
+}
+
+.web-review-item-info {
+  flex: 1;
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.web-review-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.web-review-item-num {
+  font-size: 17px;
+  font-weight: 800;
+  color: #061a4f;
+}
+
+.web-review-item-meta {
+  font-size: 16px;
+  color: #1e293b;
+  line-height: 1.4;
+}
+
+.web-review-item-meta.is-muted {
+  color: #475569;
+}
+
+.web-review-status-pill {
+  font-size: 16px !important;
+  font-weight: 700;
+  padding: 4px 10px !important;
+  border-radius: 8px;
+}
+
+.web-review-status-pill.is-pending {
+  background: #fff7ed !important;
+  color: #c2410c !important;
+  border: 1px solid #fdba74 !important;
+}
+
+.web-review-status-pill.is-separacao {
+  background: #eff6ff !important;
+  color: #1e3a8a !important;
+  border: 1px solid #93c5fd !important;
+}
+
+.web-review-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.web-review-item-actions .btn,
+.web-review-modal-footer .btn,
+.web-pre-guard-footer .btn {
+  font-size: 16px !important;
+  font-weight: 700;
+  padding: 9px 14px;
+}
+
+.web-review-modal-footer,
+.web-pre-guard-footer {
+  padding: 14px 20px;
+  background: #ffffff;
+  border-top: 1px solid #dce4ef;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.web-review-btn-snooze,
+.web-pre-guard-btn-proceed {
+  background: #f1f5f9 !important;
+  color: #061a4f !important;
+  border: 1px solid #cbd5e1 !important;
+}
+
+.web-review-btn-go {
+  background: #fd5e02 !important;
+  border-color: #ea580c !important;
+  color: #ffffff !important;
+}
+
+.web-pre-guard-btn-triage {
+  background: #fff7ed !important;
+  color: #c2410c !important;
+  border: 1px solid #fdba74 !important;
+}
+
+@media (max-width: 640px) {
+  #webReviewAlertBanner.web-review-banner {
+    width: calc(100% - 20px);
+    margin: 10px 10px 0 10px;
+    padding: 10px 12px;
+  }
+
+  .web-review-modal-footer,
+  .web-pre-guard-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .web-review-item-actions {
+    width: 100%;
+  }
+}

@@ -396,7 +396,7 @@ let _roleDebounce = null;
 async function roleRealtimeRefresh(type, payload) {
   clearTimeout(_roleDebounce);
   _roleDebounce = setTimeout(async () => {
-    if (document.querySelector('#modal') || document.querySelector('#sellerFloatingCartModal')) return;
+    if (document.querySelector('#modal') || document.querySelector('#sellerFloatingCartModal') || document.querySelector('#storeOrderModal') || document.querySelector('#xvPdfModal') || document.querySelector('#confirmDeliveryForecastModal')) return;
     const ae = document.activeElement;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
     const role = document.body.dataset.role;
@@ -535,7 +535,8 @@ async function roleRealtimeRefresh(type, payload) {
       } else if (role === 'Loja Online') {
         if (type === 'orders_changed' || type === 'tab_focused') {
           const navActive = document.querySelector('.store-nav.active');
-          if (navActive && navActive.textContent.toLowerCase().includes('ped')) {
+          const recentlyFetched = Date.now() - (window._lastLojaPedidosFetchAt || 0) < 1500;
+          if (navActive && navActive.textContent.toLowerCase().includes('ped') && (type === 'tab_focused' || !recentlyFetched)) {
             lojaPedidos();
           }
         }
@@ -554,11 +555,16 @@ async function roleRealtimeRefresh(type, payload) {
         if (type === 'settings_changed') {
           try {
             const sc = await api('/api/store-config');
-            window.storeCfg = sc.config || {};
+            storeApplyConfigResponse(sc);
             const navActive = document.querySelector('.store-nav.active');
             if (navActive && navActive.textContent.toLowerCase().includes('cat')) {
-              const hero = $('.store-hero');
+              const minBanner = $('.min-order-banner');
+              if (minBanner) minBanner.remove();
+              const hero = $('.store-cover-hero') || $('.store-hero');
               if (hero) hero.outerHTML = storeHeroHtml();
+            }
+            if (document.querySelector('#cartDrawer .cart-drawer')) {
+              openCart();
             }
           } catch (e) { }
         }
@@ -607,9 +613,28 @@ function loginPage() {
   if (!isStore) document.getElementById('roleLoginForm').addEventListener('submit', doLogin)
 }
 function storeAuthMode(mode) { const box = $('#storeAuthBox'); if (mode === 'login') { box.innerHTML = `<form id="roleLoginForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">E-mail, Usuário ou Telefone</label><input name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Ex: seu e-mail" required></div><div class="field"><label style="color:#ffffff">Senha</label><div style="display:flex;gap:6px"><input name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required style="flex:1"><button type="button" class="btn" tabindex="-1" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=this.previousElementSibling; x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" style="width:100%">Fazer Login</button></form>`; $('#roleLoginForm').addEventListener('submit', doLogin); return } storeRegister() }
-const DEFAULT_GV_BAIRROS_ROLE = ['Acampamento da Vale', 'Açucena', 'Altinópolis', 'Alto Esplanada', 'Asteca', 'Atalaia', 'Bela Vista', 'Belvedere', 'Betel', 'Boa Vista', 'Canaã', 'Capim', 'Carapina', 'Caravelas', 'Cardo', 'Castanheira', 'Centro', 'Chácara Braúnas', 'Cidade Jardim', 'Cidade Nova', 'Conquista', 'Distrito Industrial', 'Elvamar', 'Esperança', 'Esplanada', 'Esplanadinha', 'Fazenda Arnô', 'Figueira do Rio Doce', 'Floresta', 'Fraternidade', 'Grã-Duquesa', 'Guaçuí', 'Ilha dos Araújos', 'Industrial', 'Ipê', 'Jardim Alice', 'Jardim Atalaia', 'Jardim do Trevo', 'Jardim Ipê', 'Jardim Pérola', 'Jardim Primavera', 'Jardim Vera Cruz', 'JK', 'JK 1', 'JK 2', 'JK 3', 'Kennedy', 'Lagoa Santa', 'Lourdes', 'Mãe de Deus', 'Maria Eugênia', 'Mirante', 'Monte Carmelo', 'Morada do Acampamento', 'Morada do Vale', 'Morada do Vale II', 'Morada do Vale III', 'Morro do Carapina', 'Nossa Senhora das Graças', 'Nossa Senhora de Fátima', 'Nova JK', 'Nova Vila Bretas', 'Novo Horizonte', 'Palmeiras', 'Parque das Aroeiras', 'Parque Olímpico', 'Penha', 'Pérola', 'Planalto', 'Recanto dos Sonhos', 'Residencial Figueira', 'Residencial Rio Doce', 'Retiro dos Lagos', 'Sagrada Família', 'Santa Efigênia', 'Santa Helena', 'Santa Paula', 'Santa Rita', 'Santa Terezinha', 'Santo Antônio', 'Santos Dumont', 'São Cristóvão', 'São Geraldo', 'São José', 'São Paulo', 'São Pedro', 'São Raimundo', 'São Tarcísio', 'Sertão do Rio Doce', 'SIR', 'Sítio das Flores', 'Tiradentes', 'Trevo', 'Turmalina', 'Universitário', 'Vale do Sol', 'Vale Pastoril', 'Vera Cruz', 'Vila Bretas', 'Vila dos Montes', 'Vila Império', 'Vila Isa', 'Vila Mariana', 'Vila Ozanan', 'Vila Parque Ibituruna', 'Vila Rica', 'Vila União', 'Village da Serra', 'Vista Alegre', 'Vitória'];
+const DEFAULT_GV_BAIRROS_ROLE = ['Altinópolis', 'Alto Esplanada', 'Asteca', 'Bela Vista', 'Belvedere', 'Betel', 'Canaã', 'Capim', 'Carapina', 'Caravelas', 'Cardo', 'Castanheira', 'Centro', 'Chácara Braúnas', 'Cidade Jardim', 'Cidade Nova', 'Conquista', 'Distrito Industrial', 'Elvamar', 'Esperança', 'Esplanada', 'Esplanadinha', 'Fazenda Arnô', 'Figueira do Rio Doce', 'Floresta', 'Fraternidade', 'Grã-Duquesa', 'Ilha dos Araújos', 'Jardim Alice', 'Jardim Atalaia', 'Jardim do Trevo', 'Jardim Ipê', 'Jardim Pérola', 'Jardim Primavera', 'JK 1', 'JK 2', 'JK 3', 'Kennedy', 'Lagoa Santa', 'Lourdes', 'Mãe de Deus', 'Maria Eugênia', 'Mirante', 'Monte Carmelo', 'Morada do Acampamento', 'Morada do Vale', 'Morada do Vale II', 'Morada do Vale III', 'Nossa Senhora das Graças', 'Nossa Senhora de Fátima', 'Nova JK', 'Nova Vila Bretas', 'Novo Horizonte', 'Palmeiras', 'Parque das Aroeiras', 'Parque Olímpico', 'Penha', 'Planalto', 'Recanto dos Sonhos', 'Retiro dos Lagos', 'Sagrada Família', 'Santa Efigênia', 'Santa Helena', 'Santa Paula', 'Santa Rita', 'Santa Terezinha', 'Santo Antônio', 'Santos Dumont', 'São Cristóvão', 'São Geraldo', 'São José', 'São Paulo', 'São Pedro', 'São Raimundo', 'São Tarcísio', 'Sertão do Rio Doce', 'SIR', 'Sítio das Flores', 'Tiradentes', 'Turmalina', 'Universitário', 'Vale do Sol', 'Vale Pastoril', 'Vale Verde', 'Vera Cruz', 'Vila Bretas', 'Vila dos Montes', 'Vila Império', 'Vila Isa', 'Vila Mariana', 'Vila Ozanan', 'Vila Parque Ibituruna', 'Vila Rica', 'Vila União', 'Village da Serra', 'Vista Alegre', 'Vitória'];
 async function loadCityBairrosForRole() { try { const res = await api('/api/city-bairros'); if (Array.isArray(res?.items) && res.items.length) { window._roleCityBairros = res.items; try { await offlinePut('kv', 'cityBairros', res.items) } catch (_) { } return res.items } } catch (_) { try { const cached = await offlineGet('kv', 'cityBairros'); if (Array.isArray(cached) && cached.length) return cached } catch (__) { } } return window._roleCityBairros || DEFAULT_GV_BAIRROS_ROLE }
-async function storeRegister() { const box = $('#storeAuthBox') || $('#registerBox'); if (!box) return; const bairros = await loadCityBairrosForRole(); box.innerHTML = `<form id="storeRegisterForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">Nome</label><input name="nome" required></div><div class="field"><label style="color:#ffffff">E-mail</label><input name="email" type="email" autocomplete="email" required></div><div class="field"><label style="color:#ffffff">Telefone</label><input name="telefone" type="tel" autocomplete="tel" maxlength="40" required></div><div class="field"><label style="color:#ffffff">Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" required></div><div class="field"><label style="color:#ffffff">Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled selected>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}</select></div><div class="field"><label style="color:#ffffff">Cidade / UF</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select><input type="hidden" name="estado" value="MG"></div><div class="field"><label style="color:#ffffff">Criar senha</label><div style="display:flex;gap:6px"><input id="regPassword" name="password" type="password" minlength="8" required style="flex:1"><button type="button" class="btn" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=$('#regPassword');x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" style="width:100%">Criar cadastro</button></form>`; $('#storeRegisterForm').onsubmit = async e => { e.preventDefault(); try { const x = await api('/api/store/register', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget))) }); if (!x || !x.token) throw new Error(x?.error || 'Não foi possível concluir o cadastro.'); token = x.token; me = x.user; safeStorageSet('xv_token', token); safeStorageSet('xv_user', JSON.stringify(x.user || {})); await renderRole() } catch (err) { alert(err.message) } } }
+async function storeRegister() {
+  const box = $('#storeAuthBox') || $('#registerBox');
+  if (!box) return;
+  const bairros = await loadCityBairrosForRole();
+  box.innerHTML = `<form id="storeRegisterForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">Nome</label><input name="nome" required></div><div class="field"><label style="color:#ffffff">E-mail</label><input name="email" type="email" autocomplete="email" required></div><div class="field"><label style="color:#ffffff">Telefone</label><input name="telefone" type="tel" autocomplete="tel" maxlength="40" required></div><div class="field"><label style="color:#ffffff">Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" required></div><div class="field"><label style="color:#ffffff">Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled selected>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}</select><div id="storeRegisterBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label style="color:#ffffff">Cidade / UF</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select><input type="hidden" name="estado" value="MG"></div><div class="field"><label style="color:#ffffff">Criar senha</label><div style="display:flex;gap:6px"><input id="regPassword" name="password" type="password" minlength="8" required style="flex:1"><button type="button" class="btn" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=$('#regPassword');x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" style="width:100%">Criar cadastro</button></form>`;
+  bindStoreBairroPreview($('#storeRegisterForm select[name="bairro"]'), $('#storeRegisterBairroPreview'));
+  $('#storeRegisterForm').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const x = await api('/api/store/register', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget))) });
+      if (!x || !x.token) throw new Error(x?.error || 'Não foi possível concluir o cadastro.');
+      token = x.token;
+      me = x.user;
+      window._storeProfileCache = null;
+      safeStorageSet('xv_token', token);
+      safeStorageSet('xv_user', JSON.stringify(x.user || {}));
+      await renderRole();
+    } catch (err) { alert(err.message); }
+  };
+}
 async function doLogin(e) {
   e.preventDefault();
   const form = e.currentTarget;
@@ -1297,8 +1322,9 @@ function sellerShowSubcategories(catId) { const cat = window.sellerCategories.fi
 function sellerShowProductsSub(subId, subName, catId) { window._sellerBackNavLevel = 'PRODUCTS_SUB'; window.sellerCurrentSubId = subId; window.sellerCurrentCatId = catId; $('#sellerCatalogRoot').innerHTML = `<div class="mobile-nav" style="margin-bottom:14px;display:flex;gap:8px"><button class="btn" onclick="sellerShowSubcategories('${catId || ''}')">← Subcategorias</button><button class="btn" onclick="sellerShowCategories()">🏠 Categorias</button></div><div class="section-title"><h2>${esc(subName)}</h2></div><div class="form" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px;"><input id="sellerSubSearch" class="search" style="grid-column:1/-1" placeholder="Pesquisar produto..." oninput="sellerFilterSub()"><div class="field"><label>Menor preço (R$)</label><input type="number" step="0.01" min="0" id="sellerSubMin" class="search" placeholder="0,00" oninput="sellerFilterSub()"></div><div class="field"><label>Maior preço (R$)</label><input type="number" step="0.01" min="0" id="sellerSubMax" class="search" placeholder="Sem limite" oninput="sellerFilterSub()"></div><div style="grid-column:1/-1;display:flex;gap:8px;margin-top:4px;"><button type="button" class="btn" onclick="const s=$('#sellerSubSearch');if(s)s.value='';const mn=$('#sellerSubMin');if(mn)mn.value='';const mx=$('#sellerSubMax');if(mx)mx.value='';sellerFilterSub()">Limpar filtros</button></div></div><div id="sellerProducts" class="product-grid" style="margin-top:14px"></div>`; sellerFilterSub(); window.scrollTo({ top: 0, behavior: 'smooth' }); updateSellerScrollFloatingBackLabel() }
 function sellerFilterSub() { const q = normSearch($('#sellerSubSearch')?.value).trim(); const minRaw = $('#sellerSubMin')?.value; const maxRaw = $('#sellerSubMax')?.value; const min = minRaw !== '' && minRaw != null ? Number(minRaw) : 0; const max = maxRaw !== '' && maxRaw != null ? Number(maxRaw) : Infinity; const subId = window.sellerCurrentSubId; const catId = window.sellerCurrentCatId; const items = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts; const filtered = (items || []).filter(x => { if (catId && x.categoria_id !== catId) return false; if (subId && x.subcategoria_id !== subId) return false; const price = Number(x.promocao_preco != null ? x.promocao_preco : (x.preco_aplicado ?? x.preco_base)); if (price < min || price > max) return false; if (q && !productSearchHaystack(x).includes(q)) return false; return true }); if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(filtered); else sellerRender(filtered) }
 function sellerCatalogRender(items) { const el = $('#sellerProducts') || $('#sellerCatalogList'); if (el) el.innerHTML = items.map(p => { const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); return `<article class="product-card">${productThumbHtml(p, p.marca || 'PRODUTO')}<h4>${esc(p.nome)}</h4><div class="muted">${esc(p.tamanho || p.sabor || p.sku || '')}</div>${p.preco_tabela != null ? `<div class="promo-label">🏷️ ${tName}: ${money(p.preco_tabela)}${Number(p.quantidade_minima) > 1 ? ` a partir de ${p.quantidade_minima} un.` : ''}</div>` : ''}<div class="product-price">${money(p.preco_aplicado ?? p.preco_base)}</div>${Number(p.esgotado) ? '<div class="promo-label" style="background:#b42318">ESGOTADO</div><button class="btn" disabled>Indisponível</button>' : ''}</article>` }).join('') }
-async function sellerDashboard(filterYm) { captureSellerPortfolioState(); try { const url = '/api/seller/dashboard/monthly' + (filterYm ? '?mes=' + encodeURIComponent(filterYm) : ''); const x = await api(url); const ymParts = (x.ano_mes || new Date().toISOString().slice(0, 7)).split('-').map(Number); const curYear = ymParts[0] || new Date().getFullYear(); const curMonth = ymParts[1] || (new Date().getMonth() + 1); const meses = [{ v: 1, l: '01 - Jan' }, { v: 2, l: '02 - Fev' }, { v: 3, l: '03 - Mar' }, { v: 4, l: '04 - Abr' }, { v: 5, l: '05 - Mai' }, { v: 6, l: '06 - Jun' }, { v: 7, l: '07 - Jul' }, { v: 8, l: '08 - Ago' }, { v: 9, l: '09 - Set' }, { v: 10, l: '10 - Out' }, { v: 11, l: '11 - Nov' }, { v: 12, l: '12 - Dez' }]; const anos = [2024, 2025, 2026, 2027, 2028, 2029, 2030]; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Painel do mês', `${esc(me.nome)} · Vendas do mês`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Minha carteira</button><button class="btn" onclick="sellerOrders()">▣ Pedidos</button><button class="btn primary" onclick="sellerDashboard('${filterYm || ''}')">↻ Atualizar</button></div><div class="mobile-card" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700">📅 Filtrar Mês/Ano:</span><div style="display:flex;gap:6px"><select id="sellerSelfMonth" class="search" style="padding:6px 10px;font-size:13px;border-radius:8px" onchange="sellerDashboard($('#sellerSelfYear').value+'-'+String(this.value).padStart(2,'0'))">${meses.map(m => `<option value="${m.v}" ${m.v === curMonth ? 'selected' : ''}>${m.l}</option>`).join('')}</select><select id="sellerSelfYear" class="search" style="padding:6px 10px;font-size:13px;border-radius:8px" onchange="sellerDashboard(this.value+'-'+String($('#sellerSelfMonth').value).padStart(2,'0'))">${anos.map(y => `<option value="${y}" ${y === curYear ? 'selected' : ''}>${y}</option>`).join('')}</select></div></div><div class="grid" style="margin-top:12px"><div class="mobile-card"><small class="muted">Pedidos no mês (${esc(x.mes)})</small><h2>${Number(x.pedidos || 0)}</h2></div><div class="mobile-card"><small class="muted">Valor total dos pedidos (${esc(x.mes)})</small><h2 class="orange">${money(x.valor_total)}</h2><p class="muted" style="font-size:16px">Valor dos pedidos emitidos, não apenas pagamentos recebidos.</p></div></div><div class="mobile-card" style="margin-top:12px"><strong>${esc(x.mes || 'Mês atual')}</strong><p class="muted">Considera os pedidos emitidos por você e os pedidos da sua carteira de clientes neste mês.</p></div></div>${bottom('home')}</div>` } catch (e) { alert(e.message) } }
+async function sellerDashboard(filterYm) { window.sellerCatalogMode = null; captureSellerPortfolioState(); try { const url = '/api/seller/dashboard/monthly' + (filterYm ? '?mes=' + encodeURIComponent(filterYm) : ''); const x = await api(url); const ymParts = (x.ano_mes || new Date().toISOString().slice(0, 7)).split('-').map(Number); const curYear = ymParts[0] || new Date().getFullYear(); const curMonth = ymParts[1] || (new Date().getMonth() + 1); const meses = [{ v: 1, l: '01 - Jan' }, { v: 2, l: '02 - Fev' }, { v: 3, l: '03 - Mar' }, { v: 4, l: '04 - Abr' }, { v: 5, l: '05 - Mai' }, { v: 6, l: '06 - Jun' }, { v: 7, l: '07 - Jul' }, { v: 8, l: '08 - Ago' }, { v: 9, l: '09 - Set' }, { v: 10, l: '10 - Out' }, { v: 11, l: '11 - Nov' }, { v: 12, l: '12 - Dez' }]; const anos = [2024, 2025, 2026, 2027, 2028, 2029, 2030]; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Painel do mês', `${esc(me.nome)} · Vendas do mês`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Minha carteira</button><button class="btn" onclick="sellerOrders()">▣ Pedidos</button><button class="btn primary" onclick="sellerDashboard('${filterYm || ''}')">↻ Atualizar</button></div><div class="mobile-card" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700">📅 Filtrar Mês/Ano:</span><div style="display:flex;gap:6px"><select id="sellerSelfMonth" class="search" style="padding:6px 10px;font-size:13px;border-radius:8px" onchange="sellerDashboard($('#sellerSelfYear').value+'-'+String(this.value).padStart(2,'0'))">${meses.map(m => `<option value="${m.v}" ${m.v === curMonth ? 'selected' : ''}>${m.l}</option>`).join('')}</select><select id="sellerSelfYear" class="search" style="padding:6px 10px;font-size:13px;border-radius:8px" onchange="sellerDashboard(this.value+'-'+String($('#sellerSelfMonth').value).padStart(2,'0'))">${anos.map(y => `<option value="${y}" ${y === curYear ? 'selected' : ''}>${y}</option>`).join('')}</select></div></div><div class="grid" style="margin-top:12px"><div class="mobile-card"><small class="muted">Pedidos no mês (${esc(x.mes)})</small><h2>${Number(x.pedidos || 0)}</h2></div><div class="mobile-card"><small class="muted">Valor total dos pedidos (${esc(x.mes)})</small><h2 class="orange">${money(x.valor_total)}</h2><p class="muted" style="font-size:16px">Valor dos pedidos emitidos, não apenas pagamentos recebidos.</p></div></div><div class="mobile-card" style="margin-top:12px"><strong>${esc(x.mes || 'Mês atual')}</strong><p class="muted">Considera os pedidos emitidos por você e os pedidos da sua carteira de clientes neste mês.</p></div></div>${bottom('home')}</div>` } catch (e) { alert(e.message) } }
 async function sellerMyRoutes() {
+  window.sellerCatalogMode = null;
   captureSellerPortfolioState();
   try {
     let routeRes = { current: null }, cityRes = { items: [] };
@@ -2486,10 +2512,10 @@ async function submitSellerOrder(clientId) {
       }).catch(() => { });
     }
     toastRole('✓ Pedido ' + (x?.item?.numero || '') + ' criado e PDF gerado!');
-    roleRealtimeRefresh('orders_changed');
+    await sellerOrders();
   } catch (e) { toastRole(e.message, true) }
 }
-async function sellerStock() { captureSellerPortfolioState(); const x = await api('/api/seller/stock'); window._sellerBackNavLevel = 'STOCK'; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Estoque disponível', `${esc(me.nome)} · Somente consulta`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Clientes</button><button class="btn" onclick="sellerOrders()">▣ Pedidos</button><button class="btn primary" onclick="sellerStock()">↻ Atualizar</button></div><div class="mobile-card"><input id="sellerStockSearch" class="search" style="background:#fff;color:#172033" placeholder="Pesquisar produto" oninput="sellerStockFilter(this)"></div><div id="sellerStockList">${x.items.map(sellerStockRow).join('')}</div></div></div>`; initSellerScrollFloatingBack() }
+async function sellerStock() { window.sellerCatalogMode = null; captureSellerPortfolioState(); const x = await api('/api/seller/stock'); window._sellerBackNavLevel = 'STOCK'; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Estoque disponível', `${esc(me.nome)} · Somente consulta`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Clientes</button><button class="btn" onclick="sellerOrders()">▣ Pedidos</button><button class="btn primary" onclick="sellerStock()">↻ Atualizar</button></div><div class="mobile-card"><input id="sellerStockSearch" class="search" style="background:#fff;color:#172033" placeholder="Pesquisar produto" oninput="sellerStockFilter(this)"></div><div id="sellerStockList">${x.items.map(sellerStockRow).join('')}</div></div></div>`; initSellerScrollFloatingBack() }
 function sellerStockRow(x) { return `<article class="mobile-card seller-stock-row" data-search="${esc(productSearchHaystack(x))}"><div class="route-row">${x.foto_url ? `<img class="catalog-mini-photo" src="${esc(x.foto_url)}" alt="${esc(x.nome)}" onerror="this.style.display='none'">` : `<div class="client-icon">◉</div>`}<div><h3>${esc(x.nome)}</h3><div class="muted">SKU: ${esc(x.sku)}</div><div class="muted">${esc(x.descricao || 'Sem descrição')}</div></div><strong class="orange">${x.quantidade_disponivel}</strong></div></article>` }
 function sellerStockFilter(i) { const q = normSearch(i.value).trim(); document.querySelectorAll('.seller-stock-row').forEach(x => x.style.display = !q || x.dataset.search.includes(q) ? '' : 'none') }
 async function retryOfflineOrderSync(queueId) {
@@ -2518,6 +2544,7 @@ async function retryOfflineOrderSync(queueId) {
 }
 window.retryOfflineOrderSync = retryOfflineOrderSync;
 async function sellerOrders() {
+  window.sellerCatalogMode = null;
   window._editingOfflineQueueId = null;
   captureSellerPortfolioState();
   let x;
@@ -2733,7 +2760,199 @@ async function submitPDV() {
   } catch (e) { toastRole(e.message, true) }
 }
 
-async function loja() { const [c, p, sc, cats] = await Promise.all([api('/api/clients'), api('/api/products'), api('/api/store-config'), api('/api/categories')]); const cfg = sc.config || {}; window.lojaProducts = p.items; window.lojaCategories = cats.categorias; window.lojaSubcategories = cats.subcategorias; window.lojaCart = window.lojaCart || {}; const activeIds = new Set(window.lojaProducts.map(x => x.id)); const removed = Object.keys(window.lojaCart).filter(id => !activeIds.has(id)); for (const id of removed) delete window.lojaCart[id]; if (removed.length) setTimeout(() => alert(`${removed.length} produto(s) indisponível(is) foram removidos automaticamente do carrinho.`), 0); window.lojaClientId = c.items[0]?.id || ''; if (window.lojaClientId) { try { const priced = await api('/api/products?cliente_id=' + encodeURIComponent(window.lojaClientId)); window.lojaProducts = priced.items } catch (error) { console.warn('Falha ao atualizar precos da loja', error) } } document.body.innerHTML = `<div><header class="store-header"><img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas"><nav class="store-links"><button class="store-nav active" onclick="lojaCatalogo()">Catálogo</button><button class="store-nav" onclick="lojaPedidos()">Pedidos</button><button class="store-nav" onclick="lojaPerfil()">Perfil</button><button class="store-nav" onclick="lojaSobreNos()">Sobre Nós</button><button class="store-nav store-nav-contact" onclick="lojaFaleConosco()" title="Fale com nosso atendimento">📞 Fale Conosco</button></nav><div class="store-actions"><span>♙ ${esc(me.nome)}</span><button class="btn cart-button" onclick="openCart()">🛒 <b id="cartCount">0</b></button><button class="btn" onclick="logout()">⇥</button></div></header><main id="storeMain"></main><footer class="store-footer"><strong>Xiquim Vargas</strong><div style="margin-top:7px">${esc(cfg['store.footer'] || 'Pedido, catálogo e operação integrados.')}</div></footer><div id="cartDrawer"></div></div>`; window.storeCfg = cfg; lojaCatalogo() }
+window._storeDeliveryMode = window._storeDeliveryMode || 'ENTREGA';
+window._storeProfileCache = window._storeProfileCache || null;
+window._storeCartForecastState = window._storeCartForecastState || null;
+window._storePaymentState = window._storePaymentState || { forma: '', creditMode: 'A_VISTA', installments: '2' };
+window._storeCartInlineAlert = '';
+
+function storeApplyConfigResponse(sc) {
+  const cfg = sc?.config || {};
+  window.storeCfg = cfg;
+  const rawPickup = sc?.pickup || {};
+  window.storeCfgMeta = {
+    delivery_rules: sc?.delivery_rules || {},
+    pickup: {
+      enabled: Boolean(rawPickup.enabled),
+      hours_text: String(rawPickup.hours_text || '').trim() || 'Segunda a Sexta: 07:30 às 17:30 | Sábado: 07:30 às 12:00',
+      address_note: String(rawPickup.address_note || '').trim() || 'Retirada no balcão da loja física após confirmação da separação.'
+    },
+    holidays_upcoming: Array.isArray(sc?.holidays_upcoming) ? sc.holidays_upcoming : []
+  };
+  if (!window.storeCfgMeta.pickup.enabled || window._storeDeliveryMode !== 'RETIRADA') {
+    window._storeDeliveryMode = 'ENTREGA';
+  }
+  return cfg;
+}
+
+function storeGetPickupMeta() {
+  const meta = window.storeCfgMeta?.pickup;
+  return {
+    enabled: Boolean(meta?.enabled),
+    hours_text: String(meta?.hours_text || '').trim() || 'Segunda a Sexta: 07:30 às 17:30 | Sábado: 07:30 às 12:00',
+    address_note: String(meta?.address_note || '').trim() || 'Retirada no balcão da loja física após confirmação da separação.'
+  };
+}
+
+function storeGetUpcomingHolidays() {
+  return Array.isArray(window.storeCfgMeta?.holidays_upcoming) ? window.storeCfgMeta.holidays_upcoming : [];
+}
+
+function storeFormatHolidayDate(isoDate) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || '').trim());
+  return m ? `${m[3]}/${m[2]}` : String(isoDate || '');
+}
+
+function storeBuildHolidayAlertHtml() {
+  const holidays = storeGetUpcomingHolidays();
+  if (!holidays.length) return '';
+  const itemsHtml = holidays.slice(0, 4).map(h => {
+    const dt = storeFormatHolidayDate(h.data);
+    const desc = String(h.descricao || 'Feriado').trim();
+    return `<li>Atenção: Não haverá atendimento para retirada no feriado de <strong>${esc(dt)}</strong> (${esc(desc)}).</li>`;
+  }).join('');
+  return `<div class="store-holiday-alert" role="alert"><strong>📅 Feriados próximos (loja fechada):</strong><ul>${itemsHtml}</ul></div>`;
+}
+
+async function fetchStoreDeliveryForecast(bairro, { signal } = {}) {
+  if (signal?.aborted) return null;
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const headers = { ...(token ? { authorization: 'Bearer ' + token } : {}) };
+    const url = API + '/api/delivery/forecast?bairro=' + encodeURIComponent(String(bairro || '').trim());
+    const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data && typeof data === 'object') ? data : null;
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+async function fetchStoreProfile(forceRefresh = false) {
+  if (!forceRefresh && window._storeProfileCache) return window._storeProfileCache;
+  try {
+    const res = await api('/api/store/profile');
+    if (res?.item) {
+      window._storeProfileCache = res.item;
+      return res.item;
+    }
+  } catch (_) { }
+  return window._storeProfileCache || null;
+}
+
+async function storePostOrder(payload, idempotencyKey) {
+  const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  const r = await fetch(API + '/api/orders', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-request-id': reqId,
+      'Idempotency-Key': idempotencyKey,
+      ...(token ? { authorization: 'Bearer ' + token } : {})
+    },
+    body: JSON.stringify(payload)
+  });
+  if (r.status === 401 && token) {
+    localStorage.removeItem('xv_token');
+    localStorage.removeItem('xv_user');
+    token = null;
+    me = null;
+    alert('Sua sessão expirou. Faça login novamente.');
+    loginPage();
+    const authErr = new Error('Sessão expirada');
+    authErr.status = 401;
+    throw authErr;
+  }
+  let data = null;
+  try { data = await r.json(); } catch (_) { }
+  if (!r.ok) {
+    const err = new Error(data?.error || `HTTP ${r.status}`);
+    err.status = r.status;
+    err.code = data?.code || null;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function bindStoreBairroPreview(selectEl, previewEl, { immediate = false } = {}) {
+  if (!selectEl || !previewEl) return;
+  let timer = null;
+  let activeCtrl = null;
+  const runLookup = async (bairroRaw) => {
+    const bairro = String(bairroRaw || '').trim();
+    if (activeCtrl) {
+      activeCtrl.abort();
+      activeCtrl = null;
+    }
+    if (!bairro) {
+      previewEl.hidden = true;
+      previewEl.innerHTML = '';
+      return;
+    }
+    const ctrl = new AbortController();
+    activeCtrl = ctrl;
+    const forecast = await fetchStoreDeliveryForecast(bairro, { signal: ctrl.signal });
+    if (activeCtrl === ctrl) activeCtrl = null;
+    if (ctrl.signal.aborted || !previewEl.isConnected) return;
+    if (!forecast) {
+      previewEl.hidden = true;
+      previewEl.innerHTML = '';
+      return;
+    }
+    if (forecast.covered === false) {
+      previewEl.innerHTML = `📅 <strong>Entrega:</strong> Data de entrega a confirmar com nossa equipe.`;
+      previewEl.hidden = false;
+      return;
+    }
+    previewEl.innerHTML = `📅 <strong>Próxima entrega prevista:</strong> ${esc(forecast.label || '')}${forecast.detalhe ? ` <span class="store-bairro-preview-detail">· ${esc(forecast.detalhe)}</span>` : ''}`;
+    previewEl.hidden = false;
+  };
+  selectEl.addEventListener('change', () => {
+    clearTimeout(timer);
+    const val = selectEl.value;
+    timer = setTimeout(() => { runLookup(val); }, 300);
+  });
+  if (immediate && selectEl.value) {
+    runLookup(selectEl.value);
+  }
+}
+
+async function loja() {
+  window._storeProfileCache = null;
+  window._storeCartForecastState = null;
+  window._storeCartInlineAlert = '';
+  const [c, p, sc, cats] = await Promise.all([api('/api/clients'), api('/api/products'), api('/api/store-config'), api('/api/categories')]);
+  const cfg = storeApplyConfigResponse(sc);
+  window.lojaProducts = p.items;
+  window.lojaCategories = cats.categorias;
+  window.lojaSubcategories = cats.subcategorias;
+  window.lojaCart = window.lojaCart || {};
+  const activeIds = new Set(window.lojaProducts.map(x => x.id));
+  const removed = Object.keys(window.lojaCart).filter(id => !activeIds.has(id));
+  for (const id of removed) delete window.lojaCart[id];
+  if (removed.length) setTimeout(() => alert(`${removed.length} produto(s) indisponível(is) foram removidos automaticamente do carrinho.`), 0);
+  window.lojaClientId = c.items[0]?.id || '';
+  if (window.lojaClientId) {
+    try {
+      const priced = await api('/api/products?cliente_id=' + encodeURIComponent(window.lojaClientId));
+      window.lojaProducts = priced.items;
+    } catch (error) { console.warn('Falha ao atualizar precos da loja', error); }
+  }
+  document.body.innerHTML = `<div><header class="store-header"><img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas"><nav class="store-links"><button class="store-nav active" onclick="lojaCatalogo()">Catálogo</button><button class="store-nav" onclick="lojaPedidos()">Pedidos</button><button class="store-nav" onclick="lojaPerfil()">Perfil</button><button class="store-nav" onclick="lojaSobreNos()">Sobre Nós</button><button class="store-nav store-nav-contact" onclick="lojaFaleConosco()" title="Fale com nosso atendimento">📞 Fale Conosco</button></nav><div class="store-actions"><span>♙ ${esc(me.nome)}</span><button class="btn cart-button" onclick="openCart()">🛒 <b id="cartCount">0</b></button><button class="btn" onclick="logout()">⇥</button></div></header><main id="storeMain"></main><footer class="store-footer"><strong>Xiquim Vargas</strong><div style="margin-top:7px">${esc(cfg['store.footer'] || 'Pedido, catálogo e operação integrados.')}</div></footer><div id="cartDrawer"></div></div>`;
+  lojaCatalogo();
+}
 
 function lojaNav(active) { document.querySelectorAll('.store-nav').forEach(b => b.classList.toggle('active', b.textContent.toLowerCase().startsWith(active))) }
 function lojaDashboard() { return lojaCatalogo() }
@@ -2787,13 +3006,12 @@ const defaultAboutCards = [
 ];
 
 const defaultDeliveryRoutesSchedule = [
-  { dia: 'TODOS_OS_DIAS', dia_nome: 'Todos os Dias', bairros: ['Centro'] },
-  { dia: 'SEGUNDA', dia_nome: 'Segunda-feira', bairros: ['Vila Isa', 'São Geraldo', 'Vila Mariana', 'Asteca', 'Residencial Rio Doce', 'Guaçuí'] },
-  { dia: 'TERCA', dia_nome: 'Terça-feira', bairros: ['Altinópolis', 'Santo Antônio', 'Mãe de Deus', 'São Pedro', 'SIR', 'Floresta', 'Universitário'] },
-  { dia: 'QUARTA', dia_nome: 'Quarta-feira', bairros: ['Trevo', 'Santa Paula', 'São Paulo', 'Santa Terezinha', 'Penha', 'Vitória', 'Novo Horizonte', 'Canaã', 'JK', 'JK 1', 'JK 2', 'JK 3', 'Jardim Alice'] },
-  { dia: 'QUINTA', dia_nome: 'Quinta-feira', bairros: ['Santa Rita', 'Vila Rica', 'Pérola', 'Fraternidade', 'São Cristóvão', 'Nossa Senhora de Fátima', 'Sagrada Família', 'Parque Olímpico', 'Castanheira', 'Bela Vista', 'Kennedy', 'Nova Vila Bretas', 'Vila Império'] },
-  { dia: 'SEXTA', dia_nome: 'Sexta-feira', bairros: ['Palmeiras', 'Vila Ozanan', 'Planalto', 'Turmalina', 'Morada do Vale'] },
-  { dia: 'SABADO', dia_nome: 'Sábado', bairros: ['Carapina', 'Santa Helena', 'Nossa Senhora das Graças', 'Grã-Duquesa', 'Esperança', 'Morro do Carapina'] }
+  { dia: 'segunda', dia_nome: 'Segunda-feira', ativo: true, bairros: ['Centro', 'Vila Isa', 'Vila Mariana', 'São Raimundo', 'Belvedere', 'Asteca', 'Cidade Jardim', 'Conquista', 'Elvamar', 'Ilha dos Araújos', 'Jardim Atalaia', 'Jardim Ipê', 'Jardim Primavera', 'Mirante', 'Parque das Aroeiras', 'Vale do Sol', 'Vera Cruz', 'Vila dos Montes', 'Vila Parque Ibituruna', 'Village da Serra', 'São Geraldo'] },
+  { dia: 'terca', dia_nome: 'Terça-feira', ativo: true, bairros: ['Centro', 'Altinópolis', 'Santo Antônio', 'Mãe de Deus', 'São Pedro', 'SIR', 'Floresta', 'Alto Esplanada', 'Capim', 'Cardo', 'Chácara Braúnas', 'Esplanada', 'Esplanadinha', 'Lourdes', 'Recanto dos Sonhos', 'Santos Dumont', 'São Geraldo', 'Sítio das Flores', 'Universitário', 'Vale Pastoril', 'Vila Mariana'] },
+  { dia: 'quarta', dia_nome: 'Quarta-feira', ativo: true, bairros: ['Centro', 'Jardim do Trevo', 'Santa Paula', 'São Paulo', 'Santa Terezinha', 'Penha', 'Vitória', 'Novo Horizonte', 'Canaã', 'JK 1', 'JK 2', 'JK 3', 'Jardim Alice', 'Caravelas', 'Distrito Industrial', 'Figueira do Rio Doce', 'Nova JK', 'Retiro dos Lagos', 'São Tarcísio', 'Sertão do Rio Doce', 'Tiradentes', 'Vila União', 'São Geraldo', 'Vila Mariana'] },
+  { dia: 'quinta', dia_nome: 'Quinta-feira', ativo: true, bairros: ['Centro', 'Santa Rita', 'Vila Rica', 'Jardim Pérola', 'Fraternidade', 'São Cristóvão', 'Nossa Senhora de Fátima', 'Sagrada Família', 'Parque Olímpico', 'Castanheira', 'Bela Vista', 'Kennedy', 'Nova Vila Bretas', 'Vila Império', 'Betel', 'São José', 'Vila Bretas', 'São Geraldo', 'Vila Mariana'] },
+  { dia: 'sexta', dia_nome: 'Sexta-feira', ativo: true, bairros: ['Centro', 'Palmeiras', 'Vila Ozanan', 'Planalto', 'Turmalina', 'Fazenda Arnô', 'Lagoa Santa', 'Vista Alegre', 'Cidade Nova', 'São Geraldo', 'Vila Mariana', 'Carapina', 'Santa Helena', 'Nossa Senhora das Graças', 'Grã-Duquesa', 'Esperança', 'Maria Eugênia', 'Monte Carmelo', 'Morada do Acampamento', 'Morada do Vale', 'Morada do Vale II', 'Morada do Vale III', 'Santa Efigênia', 'Vale Verde'] },
+  { dia: 'sabado', dia_nome: 'Sábado', ativo: false, bairros: [] }
 ];
 
 function normalizeBairroStr(s) {
@@ -3014,63 +3232,110 @@ function lojaSubcategorias(catId) { const cat = window.lojaCategories.find(c => 
 function lojaProdutosSub(subId, subName, catId) { window.lojaCurrentSubId = subId; window.lojaCurrentCatId = catId; $('#storeMain').innerHTML = `${storeHeroHtml()}<section class="store-main"><div class="mobile-nav" style="margin-bottom:14px;display:flex;gap:8px"><button class="btn" onclick="lojaSubcategorias('${catId || ''}')">← Subcategorias</button><button class="btn" onclick="lojaCatalogo()">🏠 Categorias</button></div><div class="section-title"><h2>${esc(subName)}</h2></div><div class="form" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px;"><input id="storeSubSearch" class="search" style="grid-column:1/-1" placeholder="Pesquisar produto por nome, marca ou SKU..." oninput="lojaFilterSub()"><div class="field"><label>Menor preço (R$)</label><input type="number" step="0.01" min="0" id="storeSubMin" class="search" placeholder="0,00" oninput="lojaFilterSub()"></div><div class="field"><label>Maior preço (R$)</label><input type="number" step="0.01" min="0" id="storeSubMax" class="search" placeholder="Sem limite" oninput="lojaFilterSub()"></div><div style="grid-column:1/-1;display:flex;gap:8px;margin-top:4px;"><button type="button" class="btn primary" style="flex:1" onclick="lojaFilterSub()">🔍 Filtrar por preço</button><button type="button" class="btn" onclick="lojaClearSubFilters()">Limpar filtros</button></div></div><div id="storeProducts" class="product-grid" style="margin-top:14px"></div></section>`; lojaFilterSub() }
 function lojaFilterSub() { const q = normSearch($('#storeSubSearch')?.value).trim(); const minRaw = $('#storeSubMin')?.value; const maxRaw = $('#storeSubMax')?.value; const min = minRaw !== '' && minRaw != null ? Number(minRaw) : 0; const max = maxRaw !== '' && maxRaw != null ? Number(maxRaw) : Infinity; const subId = window.lojaCurrentSubId; const catId = window.lojaCurrentCatId; const filtered = (window.lojaProducts || []).filter(x => { if (catId && x.categoria_id !== catId) return false; if (subId && x.subcategoria_id !== subId) return false; const price = Number(x.promocao_preco != null ? x.promocao_preco : (x.preco_aplicado ?? x.preco_base)); if (price < min || price > max) return false; if (q && !productSearchHaystack(x).includes(q)) return false; return true; }); lojaRender(filtered) }
 function lojaClearSubFilters() { const s = $('#storeSubSearch'); if (s) s.value = ''; const mn = $('#storeSubMin'); if (mn) mn.value = ''; const mx = $('#storeSubMax') || $('#storeMax'); if (mx) mx.value = ''; lojaFilterSub() }
+function storeExtractLegacyForecast(observacoes) {
+  if (typeof observacoes !== 'string' || !observacoes.includes('Previsão de entrega:')) return '';
+  const m = observacoes.match(/Previsão de entrega:\s*([^\n\r]+)/i);
+  return m ? m[1].trim() : '';
+}
+
 async function lojaPedidos() {
   lojaNav('ped');
-  const [x, schedRes] = await Promise.all([
-    api('/api/orders'),
-    api('/api/logistics/delivery-routes-config').catch(() => ({ items: [] }))
-  ]);
-  const schedule = schedRes?.items?.length ? schedRes.items : defaultDeliveryRoutesSchedule;
+  clearTimeout(_roleDebounce);
+  window._lastLojaPedidosFetchAt = Date.now();
+  const x = await api('/api/orders');
+  window._lastLojaPedidosFetchAt = Date.now();
+  const pickupMeta = storeGetPickupMeta();
 
   $('#storeMain').innerHTML = `<section class="store-main"><div class="section-title"><h2>Pedidos</h2><span class="muted">Histórico da sua conta</span></div>${x.items.map(o => {
-    let previsaoText = '';
-    if (o.observacoes && o.observacoes.includes('Previsão de entrega:')) {
-      const m = o.observacoes.match(/Previsão de entrega:\s*([^(\n\r]+)/i);
-      if (m) previsaoText = m[1].trim();
-    }
-    if (!previsaoText && o.bairro) {
-      const prev = getDeliveryForecastForBairro(o.bairro, schedule);
-      previsaoText = prev.dia;
-    }
+    const isPickup = o.modalidade_entrega === 'RETIRADA';
+    const previsaoText = !isPickup
+      ? (o.previsao_entrega_label || storeExtractLegacyForecast(o.observacoes))
+      : '';
     return `<article class="mobile-card" style="margin-bottom:12px;border-left:4px solid var(--xv-brand-orange,#f45a08)">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
         <strong>${esc(o.numero)}</strong>
-        <span class="badge">${esc(o.status)}</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          ${isPickup ? '<span class="store-badge-pickup">🏪 Retirada na Loja</span>' : ''}
+          <span class="badge">${esc(o.status)}</span>
+        </div>
       </div>
       <p style="margin:6px 0">${formatBrasiliaDateTime(o.created_at)} · <strong>${money(o.total)}</strong></p>
-      ${previsaoText ? `
-        <div style="margin:8px 0;background:#f8fafc;border:1px solid #e2e8f0;border-left:3px solid #10b981;border-radius:8px;padding:8px 12px;font-size:12px;display:flex;align-items:center;gap:8px">
+      ${isPickup ? `
+        <div class="store-order-pickup-info">
+          <strong>🏪 Retirada na Loja Física</strong>
+          <div>Horários para retirada: ${esc(pickupMeta.hours_text)}</div>
+        </div>
+      ` : (previsaoText ? `
+        <div class="store-order-forecast-info">
           <span style="font-size:16px">🚚📅</span>
           <div>
-            <strong style="color:#047857">Previsão de Entrega:</strong>
-            <span style="color:#000000;margin-left:4px;font-weight:700">${esc(previsaoText)}</span>
+            <strong>Previsão de Entrega:</strong>
+            <span>${esc(previsaoText)}</span>
           </div>
         </div>
-      ` : ''}
+      ` : '')}
       <div class="actions" style="margin-top:10px">
         <button class="btn" onclick="storeViewOrder('${o.id}')">Ver pedido</button>
         <button class="btn" onclick="downloadAuthFile('/api/orders/${o.id}/pdf','pedido-${o.numero}.pdf')">PDF</button>
         <button class="btn primary" onclick="storeRepeatOrder('${o.id}')">↻ Repetir pedido</button>
       </div>
     </article>`;
-  }).join('') || '<div class="empty-state">Nenhum pedido.</div>'}</section>`
+  }).join('') || '<div class="empty-state">Nenhum pedido.</div>'}</section>`;
 }
 
 async function storeViewOrder(id) {
   try {
     const x = await api('/api/orders/' + id + '/detail');
     const o = x.order;
-    let prevHtml = '';
-    if (o.observacoes && o.observacoes.includes('Previsão de entrega:')) {
-      const m = o.observacoes.match(/Previsão de entrega:\s*([^\n\r]+)/i);
-      if (m) prevHtml = `<div style="background:#10b98115;border:1px solid #10b98140;border-radius:8px;padding:10px;margin-top:8px;font-size:13px;color:#10b981"><strong>🚚 Previsão de Entrega:</strong> ${esc(m[1].trim())}</div>`;
-    }
-    storeOrderModal('Pedido ' + esc(o.numero), `<div class="panel"><strong>${esc(o.cliente_nome || '')}</strong><p class="muted">${formatBrasiliaDateTime(o.created_at)} · ${esc(o.modalidade_entrega === 'ENTREGA' ? 'Entrega' : 'Retirada')}</p>${prevHtml}</div><div class="tablewrap"><table class="table"><thead><tr><th>Produto</th><th>Quantidade</th><th>Preço</th><th>Total</th></tr></thead><tbody>${x.items.map(i => `<tr><td>${esc(i.produto_nome)}</td><td>${i.quantidade}</td><td>${money(i.preco_unitario_aplicado)}</td><td>${money(i.subtotal)}</td></tr>`).join('')}</tbody></table></div><div class="actions" style="margin-top:12px"><button class="btn" onclick="document.querySelector('#storeOrderModal')?.remove()">Fechar</button><button class="btn primary" onclick="storeRepeatOrder('${id}');document.querySelector('#storeOrderModal')?.remove()">↻ Repetir pedido</button></div>`);
+    const pickupMeta = storeGetPickupMeta();
+    const isPickup = o.modalidade_entrega === 'RETIRADA';
+    const previsaoText = !isPickup
+      ? (o.previsao_entrega_label || storeExtractLegacyForecast(o.observacoes))
+      : '';
+    const prevHtml = isPickup
+      ? `<div class="store-order-pickup-info" style="margin-top:10px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+            <span class="store-badge-pickup">🏪 Retirada na Loja</span>
+          </div>
+          <div><strong>Horários para retirada:</strong> ${esc(pickupMeta.hours_text)}</div>
+        </div>`
+      : (previsaoText
+        ? `<div class="store-order-forecast-info" style="margin-top:10px">
+            <span style="font-size:16px">🚚📅</span>
+            <div><strong>Previsão de Entrega:</strong> <span>${esc(previsaoText)}</span></div>
+          </div>`
+        : '');
+    storeOrderModal('Pedido ' + esc(o.numero), `<div class="panel"><strong>${esc(o.cliente_nome || '')}</strong><p class="muted">${formatBrasiliaDateTime(o.created_at)} · ${esc(isPickup ? 'Retirada na Loja' : 'Entrega')}</p>${prevHtml}</div><div class="tablewrap"><table class="table"><thead><tr><th>Produto</th><th>Quantidade</th><th>Preço</th><th>Total</th></tr></thead><tbody>${x.items.map(i => `<tr><td>${esc(i.produto_nome)}</td><td>${i.quantidade}</td><td>${money(i.preco_unitario_aplicado)}</td><td>${money(i.subtotal)}</td></tr>`).join('')}</tbody></table></div><div class="actions" style="margin-top:12px"><button class="btn" onclick="document.querySelector('#storeOrderModal')?.remove()">Fechar</button><button class="btn primary" onclick="storeRepeatOrder('${id}');document.querySelector('#storeOrderModal')?.remove()">↻ Repetir pedido</button></div>`);
   } catch (e) { toastStore(e.message) }
 }
 
 function storeOrderModal(title, body) { const old = $('#storeOrderModal'); old?.remove(); const d = document.createElement('div'); d.id = 'storeOrderModal'; d.className = 'store-order-modal'; d.innerHTML = `<div class="store-order-overlay" onclick="if(event.target===this)document.querySelector('#storeOrderModal')?.remove()"><section class="store-order-dialog"><div class="panel-title"><h2>${title}</h2><button class="btn" onclick="document.querySelector('#storeOrderModal')?.remove()">×</button></div>${body}</section></div>`; document.body.appendChild(d) }
-async function lojaPerfil() { lojaNav('per'); try { const [x, baseBairros] = await Promise.all([api('/api/store/profile'), loadCityBairrosForRole()]); const p = x.item; const bairros = p.bairro && !baseBairros.some(b => b.toLowerCase() === String(p.bairro).trim().toLowerCase()) ? [String(p.bairro).trim(), ...baseBairros] : baseBairros; $('#storeMain').innerHTML = `<section class="store-main"><div class="mobile-card"><h2>Meu perfil</h2><p class="muted">${esc(p.email)}</p><form id="storeProfileForm" class="form" style="margin-top:14px"><div class="field"><label>Nome</label><input value="${esc(p.nome)}" disabled></div><div class="field"><label>Telefone</label><input name="telefone" type="tel" maxlength="40" value="${esc(p.telefone || p.cliente_telefone || '')}" required></div><div class="field" style="grid-column:1/-1"><label>Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" value="${esc(p.endereco || '')}" required></div><div class="field"><label>Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!p.bairro ? 'selected' : ''}>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${String(p.bairro || '').trim().toLowerCase() === b.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div><div class="field"><label>Cidade</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select></div><div class="field"><label>Estado (UF)</label><select name="estado" required><option value="MG" selected>MG</option></select></div><div class="actions" style="grid-column:1/-1"><button class="btn primary">Salvar perfil</button></div></form></div></section>`; $('#storeProfileForm').onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.currentTarget)); try { const saved = await api('/api/store/profile', { method: 'PUT', body: JSON.stringify(b) }); me.telefone = saved.item.telefone; toastStore('Perfil atualizado com sucesso.') } catch (err) { alert(err.message) } } } catch (e) { $('#storeMain').innerHTML = `<section class="store-main"><div class="mobile-card"><h2>Meu perfil</h2><p>${esc(e.message)}</p></div></section>` } }
+async function lojaPerfil() {
+  lojaNav('per');
+  try {
+    const [x, baseBairros] = await Promise.all([api('/api/store/profile'), loadCityBairrosForRole()]);
+    const p = x.item;
+    window._storeProfileCache = p;
+    const bairros = p.bairro && !baseBairros.some(b => b.toLowerCase() === String(p.bairro).trim().toLowerCase()) ? [String(p.bairro).trim(), ...baseBairros] : baseBairros;
+    $('#storeMain').innerHTML = `<section class="store-main"><div class="mobile-card"><h2>Meu perfil</h2><p class="muted">${esc(p.email)}</p><form id="storeProfileForm" class="form" style="margin-top:14px"><div class="field"><label>Nome</label><input value="${esc(p.nome)}" disabled></div><div class="field"><label>Telefone</label><input name="telefone" type="tel" maxlength="40" value="${esc(p.telefone || p.cliente_telefone || '')}" required></div><div class="field" style="grid-column:1/-1"><label>Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" value="${esc(p.endereco || '')}" required></div><div class="field"><label>Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!p.bairro ? 'selected' : ''}>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${String(p.bairro || '').trim().toLowerCase() === b.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select><div id="storeProfileBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label>Cidade</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select></div><div class="field"><label>Estado (UF)</label><select name="estado" required><option value="MG" selected>MG</option></select></div><div class="actions" style="grid-column:1/-1"><button class="btn primary">Salvar perfil</button></div></form></div></section>`;
+    bindStoreBairroPreview($('#storeProfileForm select[name="bairro"]'), $('#storeProfileBairroPreview'), { immediate: Boolean(p.bairro) });
+    $('#storeProfileForm').onsubmit = async e => {
+      e.preventDefault();
+      const b = Object.fromEntries(new FormData(e.currentTarget));
+      try {
+        const saved = await api('/api/store/profile', { method: 'PUT', body: JSON.stringify(b) });
+        if (saved?.item) {
+          window._storeProfileCache = saved.item;
+          window._storeCartForecastState = null;
+          me.telefone = saved.item.telefone;
+        }
+        toastStore('Perfil atualizado com sucesso.');
+      } catch (err) { alert(err.message); }
+    };
+  } catch (e) {
+    $('#storeMain').innerHTML = `<section class="store-main"><div class="mobile-card"><h2>Meu perfil</h2><p>${esc(e.message)}</p></div></section>`;
+  }
+}
 async function refreshStorePrices(clientId) { try { window.lojaClientId = clientId; const p = await api('/api/products?cliente_id=' + encodeURIComponent(clientId)); window.lojaProducts = p.items; lojaFilter() } catch (e) { alert(e.message) } }
 function lojaFilter() { const q = normSearch($('#storeSearch')?.value).trim(); const minRaw = $('#storeMin')?.value; const maxRaw = $('#storeMax')?.value; const min = minRaw !== '' && minRaw != null ? Number(minRaw) : 0; const max = maxRaw !== '' && maxRaw != null ? Number(maxRaw) : Infinity; const filtered = (window.lojaProducts || []).filter(x => { const price = Number(x.promocao_preco != null ? x.promocao_preco : (x.preco_aplicado ?? x.preco_base)); if (price < min || price > max) return false; if (q && !productSearchHaystack(x).includes(q)) return false; return true; }); lojaRender(filtered) }
 function updateLojaCardPriceDisplay(id) { const p = (window.lojaProducts || []).find(x => x.id === id); const el = $('#qty-' + id); const priceEl = $('#loja_price_' + id); if (!p || !priceEl) return; const q = Math.max(1, Number(el?.value || 1)); priceEl.textContent = money(priceForLine(p, q)) }
@@ -3080,7 +3345,186 @@ function lojaRender(items) { $('#storeProducts').innerHTML = items.map(p => { co
 function addToCart(id) { const p = window.lojaProducts.find(x => x.id === id); const input = $('#qty-' + id); const raw = Number(input?.value || 1); const q = Number.isFinite(raw) ? Math.max(1, Math.min(99999, Math.floor(raw))) : 1; if (!p || Number(p.esgotado)) return; const current = Number(window.lojaCart[id] || 0); const next = Math.min(99999, current + q); const added = next - current; window.lojaCart[id] = next; updateCartCount(); toastStore(added < q ? 'Limite de 99.999 unidades por produto atingido.' : `${added} unidade(s) adicionada(s) ao carrinho`) }
 function updateCartCount() { const n = Object.values(window.lojaCart || {}).reduce((a, x) => a + Number(x), 0); const el = $('#cartCount'); if (el) el.textContent = n }
 function toastStore(m) { let t = $('#storeToast'); if (!t) { t = document.createElement('div'); t.id = 'storeToast'; t.className = 'toast'; document.body.appendChild(t) } t.textContent = m; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 1800) }
-function openCart() { const rows = Object.entries(window.lojaCart || {}).filter(([, q]) => q > 0).map(([id, q]) => { const p = window.lojaProducts.find(x => x.id === id); if (!p) return ''; const price = priceForLine(p, q); const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1; return `<div class="cart-row"><div class="cart-product-info"><strong>${esc(p.nome)}</strong><small>${money(price)} por unidade</small>${hasMin && q < Number(p.quantidade_minima) ? `<button type="button" class="btn" style="margin-top:4px;padding:2px 8px;font-size:11px;font-weight:750;background:#fff7ed;color:var(--xv-orange,#fd5e02);border:1px solid #fdba74" onclick="setLojaCartQty('${id}',${Number(p.quantidade_minima)})">🏷️ ${tName}: ${money(p.preco_tabela)} (mín. ${p.quantidade_minima} un.) · Aplicar ${p.quantidade_minima} un.</button>` : (hasMin ? `<small style="color:#16a34a;font-weight:750;display:block">✓ ${tName} aplicado (${money(price)}/un)</small>` : '')}<div class="cart-qty-controls"><button type="button" aria-label="Diminuir quantidade" onclick="changeCartQty('${id}',-1)">−</button><span>${q}</span><button type="button" aria-label="Aumentar quantidade" onclick="changeCartQty('${id}',1)">＋</button></div></div><div class="cart-line-total"><strong>${money(q * price)}</strong><button class="btn cart-remove" onclick="removeFromCart('${id}')">Remover</button></div></div>` }).join(''); const total = Object.entries(window.lojaCart || {}).reduce((s, [id, q]) => { const p = window.lojaProducts.find(x => x.id === id); return s + (p ? Number(q) * priceForLine(p, q) : 0) }, 0); modalStoreCart(rows, total) }
+function storeCapturePaymentState() {
+  const payEl = $('#lojaPayment');
+  if (payEl) {
+    window._storePaymentState = {
+      forma: payEl.value || '',
+      creditMode: $('#lojaCreditMode')?.value || window._storePaymentState?.creditMode || 'A_VISTA',
+      installments: $('#lojaInstallments')?.value || window._storePaymentState?.installments || '2'
+    };
+  }
+  return window._storePaymentState || { forma: '', creditMode: 'A_VISTA', installments: '2' };
+}
+
+function storeRestorePaymentState() {
+  const st = window._storePaymentState || {};
+  const payEl = $('#lojaPayment');
+  if (payEl && st.forma) {
+    payEl.value = st.forma;
+    if (typeof window.lojaPaymentUI === 'function') window.lojaPaymentUI();
+    const cmEl = $('#lojaCreditMode');
+    if (cmEl && st.creditMode) {
+      cmEl.value = st.creditMode;
+      if (typeof window.lojaCreditUI === 'function') window.lojaCreditUI();
+      const instEl = $('#lojaInstallments');
+      if (instEl && st.installments) instEl.value = st.installments;
+    }
+  }
+}
+
+function storeOpenProfileFromCart() {
+  document.querySelector('#confirmDeliveryForecastModal')?.remove();
+  closeCart();
+  lojaPerfil();
+}
+
+function storeBuildCartModeDetailsHtml({ mode, profile = null, forecast = null, loading = false } = {}) {
+  const pickupMeta = storeGetPickupMeta();
+  if (mode === 'RETIRADA' && pickupMeta.enabled) {
+    return `
+      <div class="store-pickup-card">
+        <div class="store-pickup-title">🏪 Retirada na Loja Física</div>
+        <div class="store-pickup-row">
+          <strong>Dias e horários para retirada:</strong>
+          <span>${esc(pickupMeta.hours_text)}</span>
+        </div>
+        <div class="store-pickup-row">
+          <strong>Orientação:</strong>
+          <span>${esc(pickupMeta.address_note)}</span>
+        </div>
+        ${storeBuildHolidayAlertHtml()}
+      </div>
+    `;
+  }
+
+  const addrHtml = profile ? `
+    <div class="store-location-line"><strong>Endereço:</strong> ${esc(profile.endereco || 'Endereço não cadastrado')}</div>
+    <div class="store-location-line"><strong>Bairro:</strong> ${esc(profile.bairro || 'Não informado')} · ${esc(profile.cidade || 'Governador Valadares')} - ${esc(profile.estado || 'MG')}</div>
+  ` : `<div class="store-location-line muted">Consultando endereço cadastrado...</div>`;
+
+  let forecastHtml = '';
+  if (loading) {
+    forecastHtml = `<div class="store-forecast-banner store-forecast-banner--loading">⏳ Consultando previsão real de entrega para o seu bairro...</div>`;
+  } else if (forecast && forecast.covered === true) {
+    forecastHtml = `
+      <div class="store-forecast-banner">
+        <div class="store-forecast-date">📅 <strong>Data prevista:</strong> <span>${esc(forecast.label || '')}</span></div>
+        ${forecast.detalhe ? `<div class="store-forecast-rule">${esc(forecast.detalhe)}</div>` : ''}
+      </div>
+    `;
+  } else if (forecast && forecast.covered === false) {
+    forecastHtml = `
+      <div class="store-forecast-banner store-forecast-banner--muted">
+        <div class="store-forecast-date">📅 <strong>Data de entrega a confirmar com nossa equipe</strong></div>
+        ${pickupMeta.enabled ? `<div class="store-forecast-rule">Se preferir, você também pode optar por <button type="button" class="store-inline-link-btn" onclick="storeSetDeliveryMode('RETIRADA')">Retirar na loja física</button>.</div>` : ''}
+      </div>
+    `;
+  } else {
+    forecastHtml = `
+      <div class="store-forecast-banner store-forecast-banner--failopen">
+        <div class="store-forecast-rule">ℹ️ A data exata de entrega será confirmada automaticamente ao finalizar o pedido.</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="store-location-box">
+      <div class="store-location-header">
+        <strong>📍 Conferência de Localização e Endereço</strong>
+        <button type="button" class="btn store-change-address-btn" onclick="storeOpenProfileFromCart()">Alterar endereço</button>
+      </div>
+      ${addrHtml}
+    </div>
+    ${forecastHtml}
+  `;
+}
+
+async function storeRefreshCartDeliveryInfo() {
+  if (window._storeCartForecastAbort) {
+    window._storeCartForecastAbort.abort();
+    window._storeCartForecastAbort = null;
+  }
+  const ctrl = new AbortController();
+  window._storeCartForecastAbort = ctrl;
+
+  const profile = await fetchStoreProfile(false);
+  if (ctrl.signal.aborted) return;
+
+  const bairro = profile?.bairro || '';
+  const detailsBeforeForecast = $('#storeCartModeDetails');
+  if (detailsBeforeForecast && window._storeDeliveryMode === 'ENTREGA') {
+    const cachedMatch = window._storeCartForecastState && window._storeCartForecastState.bairro === bairro
+      ? window._storeCartForecastState.forecast
+      : null;
+    detailsBeforeForecast.innerHTML = storeBuildCartModeDetailsHtml({
+      mode: 'ENTREGA',
+      profile,
+      forecast: cachedMatch,
+      loading: !cachedMatch
+    });
+  }
+
+  const forecast = await fetchStoreDeliveryForecast(bairro, { signal: ctrl.signal });
+  if (window._storeCartForecastAbort === ctrl) window._storeCartForecastAbort = null;
+  if (ctrl.signal.aborted) return;
+
+  window._storeCartForecastState = { bairro, forecast };
+  const detailsEl = $('#storeCartModeDetails');
+  if (detailsEl && window._storeDeliveryMode === 'ENTREGA') {
+    detailsEl.innerHTML = storeBuildCartModeDetailsHtml({
+      mode: 'ENTREGA',
+      profile,
+      forecast,
+      loading: false
+    });
+  }
+}
+
+function storeSetDeliveryMode(nextMode) {
+  const pickupMeta = storeGetPickupMeta();
+  const targetMode = (nextMode === 'RETIRADA' && pickupMeta.enabled) ? 'RETIRADA' : 'ENTREGA';
+  window._storeDeliveryMode = targetMode;
+  window._storeCartInlineAlert = '';
+  const alertEl = $('#storeCartInlineAlert');
+  if (alertEl) alertEl.remove();
+
+  document.querySelectorAll('.store-delivery-mode-card').forEach(el => {
+    el.classList.toggle('active', el.dataset.mode === targetMode);
+  });
+
+  const detailsEl = $('#storeCartModeDetails');
+  if (!detailsEl) return;
+  if (targetMode === 'RETIRADA') {
+    if (window._storeCartForecastAbort) {
+      window._storeCartForecastAbort.abort();
+      window._storeCartForecastAbort = null;
+    }
+    detailsEl.innerHTML = storeBuildCartModeDetailsHtml({ mode: 'RETIRADA' });
+  } else {
+    const profile = window._storeProfileCache || null;
+    const cachedForecast = (profile && window._storeCartForecastState?.bairro === (profile.bairro || ''))
+      ? window._storeCartForecastState.forecast
+      : null;
+    detailsEl.innerHTML = storeBuildCartModeDetailsHtml({
+      mode: 'ENTREGA',
+      profile,
+      forecast: cachedForecast,
+      loading: !cachedForecast
+    });
+    storeRefreshCartDeliveryInfo();
+  }
+}
+
+function openCart() {
+  if (document.querySelector('#cartDrawer .cart-drawer')) {
+    storeCapturePaymentState();
+  }
+  const rows = Object.entries(window.lojaCart || {}).filter(([, q]) => q > 0).map(([id, q]) => { const p = window.lojaProducts.find(x => x.id === id); if (!p) return ''; const price = priceForLine(p, q); const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1; return `<div class="cart-row"><div class="cart-product-info"><strong>${esc(p.nome)}</strong><small>${money(price)} por unidade</small>${hasMin && q < Number(p.quantidade_minima) ? `<button type="button" class="btn" style="margin-top:4px;padding:2px 8px;font-size:11px;font-weight:750;background:#fff7ed;color:var(--xv-orange,#fd5e02);border:1px solid #fdba74" onclick="setLojaCartQty('${id}',${Number(p.quantidade_minima)})">🏷️ ${tName}: ${money(p.preco_tabela)} (mín. ${p.quantidade_minima} un.) · Aplicar ${p.quantidade_minima} un.</button>` : (hasMin ? `<small style="color:#16a34a;font-weight:750;display:block">✓ ${tName} aplicado (${money(price)}/un)</small>` : '')}<div class="cart-qty-controls"><button type="button" aria-label="Diminuir quantidade" onclick="changeCartQty('${id}',-1)">−</button><span>${q}</span><button type="button" aria-label="Aumentar quantidade" onclick="changeCartQty('${id}',1)">＋</button></div></div><div class="cart-line-total"><strong>${money(q * price)}</strong><button class="btn cart-remove" onclick="removeFromCart('${id}')">Remover</button></div></div>` }).join('');
+  const total = Object.entries(window.lojaCart || {}).reduce((s, [id, q]) => { const p = window.lojaProducts.find(x => x.id === id); return s + (p ? Number(q) * priceForLine(p, q) : 0) }, 0);
+  modalStoreCart(rows, total);
+}
+
 function modalStoreCart(rows, total) {
   const d = $('#cartDrawer');
   const minVal = Number(window.storeCfg?.['store.min_order_value'] || 0);
@@ -3091,114 +3535,267 @@ function modalStoreCart(rows, total) {
     </div>
   ` : '';
 
-  d.innerHTML = `<div class="cart-overlay" onclick="if(event.target===this)closeCart()"><aside class="cart-drawer"><div class="panel-title"><h2>Seu carrinho</h2><button type="button" class="btn" aria-label="Fechar carrinho" onclick="closeCart()">×</button></div>${rows || '<div class="empty-state">Seu carrinho está vazio.</div>'}<div class="cart-total"><span>Total</span><strong>${money(total)}</strong></div>${minWarnHtml}${rows ? `<div class="field" style="margin-top:12px"><label>Forma de pagamento</label><select id="lojaPayment" onchange="window.lojaPaymentUI&&window.lojaPaymentUI()"><option value="" disabled selected>Selecionar</option><option value="DINHEIRO">Dinheiro</option><option value="DEBITO">Cartão de débito</option><option value="CREDITO">Cartão de crédito</option><option value="PIX">PIX</option></select></div><div id="lojaPaymentCard"></div>` : ''}<button class="btn primary" style="width:100%;margin-top:12px;${isBelowMin ? 'opacity:0.8;background:#ea580c;' : ''}" onclick="submitLoja()" ${rows ? '' : 'disabled'}>Finalizar pedido</button></aside></div>`;
+  const pickupMeta = storeGetPickupMeta();
+  if (!pickupMeta.enabled || window._storeDeliveryMode !== 'RETIRADA') {
+    window._storeDeliveryMode = 'ENTREGA';
+  }
+  const mode = window._storeDeliveryMode;
+  const alertHtml = window._storeCartInlineAlert
+    ? `<div id="storeCartInlineAlert" class="store-holiday-alert" role="alert" style="margin-top:10px">${esc(window._storeCartInlineAlert)}</div>`
+    : '';
+
+  const modeSelectorHtml = rows ? (pickupMeta.enabled ? `
+    <div class="store-delivery-mode-grid" role="radiogroup" aria-label="Modalidade de recebimento">
+      <button type="button" class="store-delivery-mode-card ${mode === 'ENTREGA' ? 'active' : ''}" data-mode="ENTREGA" onclick="storeSetDeliveryMode('ENTREGA')">
+        <span class="store-mode-icon">🚚</span>
+        <span class="store-mode-text">
+          <strong>Entrega no meu endereço</strong>
+          <small>Receba no endereço cadastrado</small>
+        </span>
+      </button>
+      <button type="button" class="store-delivery-mode-card ${mode === 'RETIRADA' ? 'active' : ''}" data-mode="RETIRADA" onclick="storeSetDeliveryMode('RETIRADA')">
+        <span class="store-mode-icon">🏪</span>
+        <span class="store-mode-text">
+          <strong>Retirar na loja física</strong>
+          <small>Retire no balcão da loja</small>
+        </span>
+      </button>
+    </div>
+  ` : '') : '';
+
+  const initialModeDetails = rows ? storeBuildCartModeDetailsHtml({
+    mode,
+    profile: window._storeProfileCache || null,
+    forecast: (mode === 'ENTREGA' && window._storeProfileCache && window._storeCartForecastState?.bairro === (window._storeProfileCache.bairro || ''))
+      ? window._storeCartForecastState.forecast
+      : null,
+    loading: mode === 'ENTREGA' && !(window._storeProfileCache && window._storeCartForecastState?.bairro === (window._storeProfileCache.bairro || ''))
+  }) : '';
+
+  d.innerHTML = `<div class="cart-overlay" onclick="if(event.target===this)closeCart()"><aside class="cart-drawer"><div class="panel-title"><h2>Seu carrinho</h2><button type="button" class="btn" aria-label="Fechar carrinho" onclick="closeCart()">×</button></div>${rows || '<div class="empty-state">Seu carrinho está vazio.</div>'}<div class="cart-total"><span>Total</span><strong>${money(total)}</strong></div>${minWarnHtml}${alertHtml}${modeSelectorHtml}${rows ? `<div id="storeCartModeDetails">${initialModeDetails}</div><div class="field" style="margin-top:12px"><label>Forma de pagamento</label><select id="lojaPayment" onchange="window.lojaPaymentUI&&window.lojaPaymentUI()"><option value="" disabled selected>Selecionar</option><option value="DINHEIRO">Dinheiro</option><option value="DEBITO">Cartão de débito</option><option value="CREDITO">Cartão de crédito</option><option value="PIX">PIX</option></select></div><div id="lojaPaymentCard"></div>` : ''}<button class="btn primary" style="width:100%;margin-top:12px;${isBelowMin ? 'opacity:0.8;background:#ea580c;' : ''}" onclick="submitLoja()" ${rows ? '' : 'disabled'}>Finalizar pedido</button></aside></div>`;
+
+  if (rows) {
+    storeRestorePaymentState();
+    if (mode === 'ENTREGA') {
+      storeRefreshCartDeliveryInfo();
+    }
+  }
 }
-function closeCart() { $('#cartDrawer').innerHTML = '' }
+
+function closeCart() {
+  if (window._storeCartForecastAbort) {
+    window._storeCartForecastAbort.abort();
+    window._storeCartForecastAbort = null;
+  }
+  window._storeCartInlineAlert = '';
+  const d = $('#cartDrawer');
+  if (d) d.innerHTML = '';
+}
 function changeCartQty(id, delta) { const current = Number(window.lojaCart?.[id] || 0); if (!current) return; window.lojaCart[id] = Math.max(1, Math.min(99999, current + delta)); updateCartCount(); openCart() }
 async function storeRepeatOrder(orderId) { try { const detail = await api('/api/orders/' + orderId + '/detail'); const currentProducts = []; let page = 1, total = Infinity; while (currentProducts.length < total) { const products = await api('/api/products?cliente_id=' + encodeURIComponent(window.lojaClientId) + '&limit=100&page=' + page); currentProducts.push(...(products.items || [])); total = Number(products.total || 0); if (!products.items?.length) break; page++ } const availability = await api('/api/store/availability?ids=' + encodeURIComponent(detail.items.map(i => i.produto_id).join(','))); window.lojaAvailability = new Map((availability.items || []).map(x => [x.produto_id, x])); window.lojaProducts = currentProducts; const active = new Map(currentProducts.map(p => [p.id, p])); const valid = [], missing = []; for (const i of detail.items) { const product = active.get(i.produto_id), a = window.lojaAvailability.get(i.produto_id), available = product && a && !Number(a.esgotado) ? Math.max(0, Number(a.quantidade_disponivel) || 0) : 0; if (!product || available <= 0) { missing.push(`${i.produto_nome}: indisponível/esgotado`); continue } const q = Math.min(Number(i.quantidade), available); valid.push({ ...i, quantidade_repetir: q }); if (q < Number(i.quantidade)) missing.push(`${i.produto_nome}: solicitado ${i.quantidade}, disponível ${q}`) } if (missing.length) { if (!valid.length || !confirm(`Alguns itens não estão disponíveis na quantidade original:\n\n${missing.join('\n')}\n\nDeseja repetir apenas os itens disponíveis, respeitando o estoque atual?`)) return } if (!valid.length) return alert('Nenhum item deste pedido está disponível no momento.'); const merge = Object.values(window.lojaCart || {}).some(q => Number(q) > 0) ? confirm('Deseja mesclar os itens deste pedido com o carrinho atual?\n\nOK = mesclar\nCancelar = substituir o carrinho atual') : false; if (!merge) window.lojaCart = {}; for (const i of valid) { const q = Number(i.quantidade_repetir); if (Number.isInteger(q) && q > 0) window.lojaCart[i.produto_id] = Math.min(99999, Number(window.lojaCart[i.produto_id] || 0) + q) } updateCartCount(); lojaCatalogo(); openCart() } catch (e) { alert(e.message) } }
 function removeFromCart(id) { delete window.lojaCart[id]; updateCartCount(); openCart() }
-window.lojaPaymentUI = function () { const f = $('#lojaPayment')?.value, c = $('#lojaPaymentCard'); if (!c) return; if (f === 'CREDITO') { c.innerHTML = '<div class="field" style="margin-top:10px"><label>Modalidade Crédito</label><select id="lojaCreditMode" onchange="window.lojaCreditUI&&window.lojaCreditUI()"><option value="A_VISTA">À vista</option><option value="PARCELADO">Parcelado</option></select></div><div id="lojaParcelas"></div>'; } else { c.innerHTML = ''; } };
-window.lojaCreditUI = function () { const x = $('#lojaParcelas'); if (!x) return; x.innerHTML = $('#lojaCreditMode').value === 'PARCELADO' ? '<div class="field" style="margin-top:10px"><label>Parcelas</label><select id="lojaInstallments">' + Array.from({ length: 11 }, (_, i) => `<option value="${i + 2}">${i + 2}x</option>`).join('') + '</select></div>' : ''; };
+window.lojaPaymentUI = function () { const f = $('#lojaPayment')?.value, c = $('#lojaPaymentCard'); if (!c) return; if (f === 'CREDITO') { c.innerHTML = '<div class="field" style="margin-top:10px"><label>Modalidade Crédito</label><select id="lojaCreditMode" onchange="window.lojaCreditUI&&window.lojaCreditUI()"><option value="A_VISTA">À vista</option><option value="PARCELADO">Parcelado</option></select></div><div id="lojaParcelas"></div>'; } else { c.innerHTML = ''; } storeCapturePaymentState(); };
+window.lojaCreditUI = function () { const x = $('#lojaParcelas'); if (!x) return; x.innerHTML = $('#lojaCreditMode').value === 'PARCELADO' ? '<div class="field" style="margin-top:10px"><label>Parcelas</label><select id="lojaInstallments" onchange="storeCapturePaymentState()">' + Array.from({ length: 11 }, (_, i) => `<option value="${i + 2}">${i + 2}x</option>`).join('') + '</select></div>' : ''; storeCapturePaymentState(); };
 
 async function submitLoja() {
   const itens = Object.entries(window.lojaCart || {}).filter(([, q]) => q > 0).map(([produto_id, quantidade]) => ({ produto_id, quantidade }));
   if (!itens.length) return toastRole('Seu carrinho está vazio.', true);
 
-  // Calcula total atual do carrinho
   const total = Object.entries(window.lojaCart || {}).reduce((s, [id, q]) => {
     const p = window.lojaProducts?.find(x => x.id === id);
     return s + (p ? Number(q) * priceForLine(p, q) : 0);
   }, 0);
 
-  // Validação estrita do valor mínimo com exibição de card temporário
   const minVal = Number(window.storeCfg?.['store.min_order_value'] || 0);
   if (minVal > 0 && total < minVal) {
     showMinOrderToast(minVal);
     return;
   }
 
-  const forma = $('#lojaPayment')?.value;
+  const payState = storeCapturePaymentState();
+  const forma = $('#lojaPayment')?.value || payState.forma;
   if (!forma) return toastRole('Selecione uma forma de pagamento.', true);
 
-  // Obter perfil do cliente para saber o bairro e dia da rota de entrega
+  const pickupMeta = storeGetPickupMeta();
+  const mode = (window._storeDeliveryMode === 'RETIRADA' && pickupMeta.enabled) ? 'RETIRADA' : 'ENTREGA';
+  window._storeDeliveryMode = mode;
+
   let perfilCliente = null;
-  let schedule = defaultDeliveryRoutesSchedule;
-  try {
-    const [profRes, schedRes] = await Promise.all([
-      api('/api/store/profile'),
-      api('/api/logistics/delivery-routes-config').catch(() => ({ items: [] }))
-    ]);
-    perfilCliente = profRes?.item || null;
-    if (schedRes?.items?.length) schedule = schedRes.items;
-  } catch (e) { }
+  let forecast = null;
+
+  if (mode === 'ENTREGA') {
+    perfilCliente = await fetchStoreProfile(true);
+    const bairroCliente = perfilCliente?.bairro || '';
+    forecast = await fetchStoreDeliveryForecast(bairroCliente);
+    if (forecast) {
+      window._storeCartForecastState = { bairro: bairroCliente, forecast };
+    }
+  }
 
   const bairroCliente = perfilCliente?.bairro || '';
-  const previsao = getDeliveryForecastForBairro(bairroCliente, schedule);
 
-  // Modal informativo de previsão de entrega antes do envio final
   document.querySelector('#confirmDeliveryForecastModal')?.remove();
   const dlg = document.createElement('div');
   dlg.id = 'confirmDeliveryForecastModal';
   dlg.style = 'position:fixed;inset:0;background:rgba(0,0,0,0.75);display:grid;place-items:center;z-index:10001;padding:14px;';
-  dlg.innerHTML = `
-    <div class="panel" style="max-width:480px;width:100%;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,0.18);border:1px solid #e2e8f0;background:#ffffff;color:#000000">
-      <div style="font-size:36px;margin-bottom:8px;text-align:center">🚚📅</div>
-      <h3 style="margin:0 0 8px;font-size:19px;text-align:center;color:#000000;font-weight:800">Previsão de Entrega do Seu Pedido</h3>
-      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin:14px 0;border-left:4px solid #f97316">
-        <div style="font-size:13px;color:#000000;font-weight:700">Endereço de Entrega:</div>
-        <div style="font-size:14px;font-weight:700;color:#000000;margin-top:2px">${esc(perfilCliente?.endereco || 'Endereço cadastrado')}</div>
-        <div style="font-size:13px;color:#f97316;font-weight:700;margin-top:2px">📍 Bairro: ${esc(bairroCliente || 'Não especificado')}</div>
-        <hr style="border:none;border-top:1px solid #e2e8f0;margin:10px 0">
-        <div style="font-size:13px;color:#000000;font-weight:700">Dia Previsto de Entrega:</div>
-        <div style="font-size:18px;font-weight:800;color:#047857;margin-top:4px">📅 ${esc(previsao.dia)}</div>
-        <div style="font-size:12px;color:#000000;margin-top:2px">${esc(previsao.detalhe)}</div>
+
+  if (mode === 'RETIRADA') {
+    dlg.innerHTML = `
+      <div class="panel" style="max-width:480px;width:100%;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,0.18);border:1px solid #e2e8f0;background:#ffffff;color:#0f172a">
+        <div style="font-size:36px;margin-bottom:8px;text-align:center">🏪📅</div>
+        <h3 style="margin:0 0 8px;font-size:20px;text-align:center;color:#061a4f;font-weight:800">Confirmar Retirada na Loja Física</h3>
+        <div class="store-pickup-card" style="margin:14px 0">
+          <div class="store-pickup-title">🏪 Reserva no Balcão da Loja</div>
+          <div class="store-pickup-row">
+            <strong>Horários para retirada:</strong>
+            <span>${esc(pickupMeta.hours_text)}</span>
+          </div>
+          <div class="store-pickup-row">
+            <strong>Orientação:</strong>
+            <span>${esc(pickupMeta.address_note)}</span>
+          </div>
+          ${storeBuildHolidayAlertHtml()}
+        </div>
+        <p style="font-size:15px;color:#1e293b;line-height:1.45;margin-bottom:16px;text-align:center">
+          Seu pedido será reservado para retirada no balcão da loja física dentro dos horários exibidos acima. Deseja confirmar?
+        </p>
+        <div style="display:flex;gap:10px;justify-content:flex-end">
+          <button class="btn" type="button" style="background:#f1f5f9;border:1px solid #cbd5e1;color:#0f172a;font-weight:700" onclick="document.querySelector('#confirmDeliveryForecastModal')?.remove()">Revisar</button>
+          <button class="btn primary" type="button" id="btnFinalConfirmOrder" style="background:#f97316;border-color:#f97316;font-weight:700">Confirmar e Finalizar</button>
+        </div>
       </div>
-      <p style="font-size:13px;color:#000000;line-height:1.4;margin-bottom:16px;text-align:center">
-        Com base no cronograma oficial da sua região, seu pedido será entregue no dia indicado acima. Deseja confirmar?
-      </p>
-      <div style="display:flex;gap:10px;justify-content:flex-end">
-        <button class="btn" type="button" style="background:#f1f5f9;border:1px solid #cbd5e1;color:#000000;font-weight:700" onclick="document.querySelector('#confirmDeliveryForecastModal')?.remove()">Revisar</button>
-        <button class="btn primary" type="button" id="btnFinalConfirmOrder" style="background:#f97316;border-color:#f97316;font-weight:700">Confirmar e Finalizar</button>
+    `;
+  } else {
+    let forecastSectionHtml = '';
+    if (forecast && forecast.covered === true) {
+      forecastSectionHtml = `
+        <div style="font-size:15px;color:#061a4f;font-weight:700">Data Prevista de Entrega:</div>
+        <div style="font-size:19px;font-weight:800;color:#047857;margin-top:4px">📅 ${esc(forecast.label || '')}</div>
+        ${forecast.detalhe ? `<div style="font-size:15px;color:#1e293b;margin-top:4px;line-height:1.4">${esc(forecast.detalhe)}</div>` : ''}
+      `;
+    } else if (forecast && forecast.covered === false) {
+      forecastSectionHtml = `
+        <div style="font-size:15px;color:#061a4f;font-weight:700">Previsão de Entrega:</div>
+        <div style="font-size:17px;font-weight:800;color:#b45309;margin-top:4px">📅 Data de entrega a confirmar com nossa equipe</div>
+        ${pickupMeta.enabled ? `<div style="font-size:15px;color:#1e293b;margin-top:4px">Se preferir, você pode fechar e escolher <strong>Retirar na loja física</strong> no carrinho.</div>` : ''}
+      `;
+    } else {
+      forecastSectionHtml = `
+        <div style="font-size:15px;color:#061a4f;font-weight:700">Previsão de Entrega:</div>
+        <div style="font-size:15px;font-weight:600;color:#1e293b;margin-top:4px;line-height:1.4">ℹ️ A data exata de entrega será confirmada automaticamente ao finalizar o pedido.</div>
+      `;
+    }
+
+    dlg.innerHTML = `
+      <div class="panel" style="max-width:480px;width:100%;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,0.18);border:1px solid #e2e8f0;background:#ffffff;color:#0f172a">
+        <div style="font-size:36px;margin-bottom:8px;text-align:center">🚚📅</div>
+        <h3 style="margin:0 0 8px;font-size:20px;text-align:center;color:#061a4f;font-weight:800">Conferência e Previsão de Entrega</h3>
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin:14px 0;border-left:4px solid #f97316">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div style="font-size:15px;color:#061a4f;font-weight:700">Endereço de Entrega:</div>
+            <button type="button" class="btn store-change-address-btn" onclick="storeOpenProfileFromCart()">Alterar endereço</button>
+          </div>
+          <div style="font-size:16px;font-weight:700;color:#0f172a;margin-top:4px">${esc(perfilCliente?.endereco || 'Endereço cadastrado')}</div>
+          <div style="font-size:15px;color:#c2410c;font-weight:700;margin-top:3px">📍 Bairro: ${esc(bairroCliente || 'Não especificado')}</div>
+          <hr style="border:none;border-top:1px solid #e2e8f0;margin:12px 0">
+          ${forecastSectionHtml}
+        </div>
+        <p style="font-size:15px;color:#1e293b;line-height:1.45;margin-bottom:16px;text-align:center">
+          Confira seu endereço e a data prevista acima antes de finalizar o pedido. Deseja confirmar?
+        </p>
+        <div style="display:flex;gap:10px;justify-content:flex-end">
+          <button class="btn" type="button" style="background:#f1f5f9;border:1px solid #cbd5e1;color:#0f172a;font-weight:700" onclick="document.querySelector('#confirmDeliveryForecastModal')?.remove()">Revisar</button>
+          <button class="btn primary" type="button" id="btnFinalConfirmOrder" style="background:#f97316;border-color:#f97316;font-weight:700">Confirmar e Finalizar</button>
+        </div>
       </div>
-    </div>
-  `;
+    `;
+  }
   document.body.appendChild(dlg);
 
   $('#btnFinalConfirmOrder').onclick = async () => {
-    dlg.remove();
-    const observacaoPrevisao = `Previsão de entrega: ${previsao.dia} (${bairroCliente ? 'Bairro: ' + bairroCliente : 'Centro/Região'})`;
-    const payload = {
-      cliente_id: window.lojaClientId,
-      itens,
-      origem: 'WEB',
-      forma_pagamento: forma,
-      observacoes: observacaoPrevisao
-    };
-    if (forma === 'CREDITO') {
-      payload.cartao_modalidade = $('#lojaCreditMode')?.value || 'A_VISTA';
-      if (payload.cartao_modalidade === 'PARCELADO') {
-        payload.parcelas = Number($('#lojaInstallments')?.value || 2);
-      } else {
-        payload.parcelas = 1;
-      }
-    }
-
-    window.lojaCart = {};
-    closeCart();
-    updateCartCount();
-    toastRole('Registrando seu pedido...');
-    Realtime.emit('orders_changed');
-    Realtime.emit('stock_changed');
+    const btn = $('#btnFinalConfirmOrder');
+    if (!btn || btn.disabled) return;
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Finalizando...';
 
     try {
-      const x = await api('/api/orders', {
-        method: 'POST',
-        headers: { 'Idempotency-Key': `WEB-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` },
-        body: JSON.stringify(payload)
-      });
-      toastRole(`✓ Pedido ${x.item.numero} registrado com sucesso! Entrega prevista: ${previsao.dia}.`);
-      roleRealtimeRefresh('orders_changed');
-    } catch (e) { toastRole(e.message, true) }
+      const payload = {
+        cliente_id: window.lojaClientId,
+        itens,
+        origem: 'WEB',
+        forma_pagamento: forma,
+        modalidade_entrega: mode
+      };
+      if (mode === 'ENTREGA') {
+        payload.expected_previsao_data = forecast?.data_prevista || null;
+      }
+      if (forma === 'CREDITO') {
+        payload.cartao_modalidade = $('#lojaCreditMode')?.value || payState.creditMode || 'A_VISTA';
+        if (payload.cartao_modalidade === 'PARCELADO') {
+          payload.parcelas = Number($('#lojaInstallments')?.value || payState.installments || 2);
+        } else {
+          payload.parcelas = 1;
+        }
+      }
+
+      const idempotencyKey = `WEB-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const res = await storePostOrder(payload, idempotencyKey);
+
+      window.lojaCart = {};
+      window._storePaymentState = { forma: '', creditMode: 'A_VISTA', installments: '2' };
+      dlg.remove();
+      closeCart();
+      updateCartCount();
+      Realtime.emit('orders_changed');
+      Realtime.emit('stock_changed');
+
+      const orderNum = res?.item?.numero || '';
+      const forecastChanged = Boolean(res?.forecast_changed || res?.item?.forecast_changed);
+      const officialLabel = res?.previsao_entrega_label || res?.item?.previsao_entrega_label || '';
+
+      if (mode === 'RETIRADA') {
+        toastRole(`✓ Pedido ${orderNum} reservado para retirada na loja física!`);
+      } else if (forecastChanged && officialLabel) {
+        toastRole(`✓ Pedido ${orderNum} registrado! Nova data oficial agendada: ${officialLabel}.`);
+        const storeMain = $('#storeMain');
+        if (storeMain) {
+          document.querySelector('#storeOrderConfirmNotice')?.remove();
+          const notice = document.createElement('div');
+          notice.id = 'storeOrderConfirmNotice';
+          notice.className = 'store-forecast-banner';
+          notice.style.margin = '12px auto';
+          notice.style.maxWidth = '960px';
+          notice.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><div><strong>✓ Pedido ${esc(orderNum)} confirmado!</strong> Devido ao horário limite de corte, a nova data oficial de entrega agendada é <strong>${esc(officialLabel)}</strong>.</div><button type="button" class="btn" onclick="this.closest('#storeOrderConfirmNotice')?.remove()">×</button></div>`;
+          storeMain.prepend(notice);
+        }
+      } else if (officialLabel) {
+        toastRole(`✓ Pedido ${orderNum} registrado com sucesso! Previsão: ${officialLabel}.`);
+      } else {
+        toastRole(`✓ Pedido ${orderNum} registrado com sucesso!`);
+      }
+    } catch (e) {
+      if (e?.status === 400 && e?.code === 'PICKUP_DISABLED') {
+        dlg.remove();
+        try {
+          const sc = await api('/api/store-config');
+          storeApplyConfigResponse(sc);
+        } catch (_) {
+          if (window.storeCfgMeta?.pickup) window.storeCfgMeta.pickup.enabled = false;
+        }
+        window._storeDeliveryMode = 'ENTREGA';
+        window._storeCartInlineAlert = 'A retirada na loja física foi desativada no momento. Seu carrinho foi mantido intacto e alternado para Entrega no endereço.';
+        openCart();
+        toastRole('Retirada na loja indisponível no momento. Conclua via Entrega.', true);
+        return;
+      }
+      toastRole(e?.message || 'Não foi possível finalizar o pedido.', true);
+    } finally {
+      if (btn && document.body.contains(btn)) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
   };
 }
 async function driver() {
