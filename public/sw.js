@@ -1,4 +1,4 @@
-const CACHE = 'xv-shell-v1-8-36';
+const CACHE = 'xv-shell-v1-8-38';
 const SHELL = [
   '/',
   '/admin.html',
@@ -7,7 +7,7 @@ const SHELL = [
   '/loja.html',
   '/motorista.html',
   '/styles.css',
-  '/styles.css?v=1.8.36',
+  '/styles.css?v=1.8.38',
   '/app.js',
   '/app.js?v=1.8.36',
   '/role.js',
