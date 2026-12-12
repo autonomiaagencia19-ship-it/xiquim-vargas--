@@ -8934,3 +8934,147 @@ body[data-role="Motorista"] .mobile-nav .btn.driver-logout-btn,
     width: 100%;
   }
 }
+
+/* ==========================================================================
+   Bloco 2 — Loja Online: Modo Visitante, Carrinho Pré-Login e Retorno à Loja
+   ========================================================================== */
+
+.store-visitor-auth-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.store-actions .store-visitor-auth-bar .store-visitor-badge {
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  color: var(--xv-brand-navy, #021d60) !important;
+  background: var(--xv-brand-surface, #f1f5f9) !important;
+  border: 1px solid var(--xv-brand-line, #cbd5e1) !important;
+  padding: 6px 12px !important;
+  border-radius: 999px !important;
+  letter-spacing: 0.01em !important;
+}
+
+.store-actions .store-visitor-auth-bar .store-visitor-login-btn {
+  font-size: 15px !important;
+  font-weight: 750 !important;
+  padding: 9px 15px !important;
+  background: #ffffff !important;
+  color: var(--xv-brand-navy, #021d60) !important;
+  border: 1.5px solid var(--xv-brand-navy, #021d60) !important;
+  border-radius: 10px !important;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.store-actions .store-visitor-auth-bar .store-visitor-login-btn:hover {
+  background: var(--xv-brand-surface, #eff6ff) !important;
+  transform: translateY(-1px);
+}
+
+.store-actions .store-visitor-auth-bar .store-visitor-register-btn {
+  font-size: 15px !important;
+  font-weight: 800 !important;
+  padding: 9px 16px !important;
+  background: var(--xv-brand-orange, #fd5e02) !important;
+  color: #ffffff !important;
+  border: 1.5px solid var(--xv-brand-orange, #fd5e02) !important;
+  border-radius: 10px !important;
+  transition: filter 0.16s ease, transform 0.16s ease;
+}
+
+.store-actions .store-visitor-auth-bar .store-visitor-register-btn:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.loginbox .store-auth-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px !important;
+  font-size: 14px !important;
+  font-weight: 750 !important;
+  border-radius: 10px !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+
+.loginbox .store-auth-back-btn:hover {
+  background: rgba(253, 94, 2, 0.18) !important;
+  border-color: var(--xv-brand-orange, #fd5e02) !important;
+  transform: translateY(-1px);
+}
+
+.store-auth-intent-banner {
+  margin: 4px 0 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(253, 94, 2, 0.16);
+  border: 1px solid rgba(253, 94, 2, 0.55);
+  border-left: 4px solid var(--xv-brand-orange, #fd5e02);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.store-visitor-bairro-box {
+  background: var(--xv-brand-surface, #f8fafc);
+  border: 1px solid var(--xv-brand-line, #cbd5e1);
+  border-left: 4px solid var(--xv-brand-orange, #fd5e02);
+}
+
+.store-visitor-bairro-box .field label {
+  color: var(--xv-brand-navy, #061a4f);
+  font-weight: 750;
+  font-size: 14px;
+  margin-bottom: 6px;
+  display: block;
+}
+
+.store-visitor-bairro-box select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--xv-brand-line, #cbd5e1);
+  background: #ffffff;
+  color: var(--xv-brand-navy, #061a4f);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.store-visitor-bairro-box select:focus {
+  outline: none;
+  border-color: var(--xv-brand-orange, #fd5e02);
+  box-shadow: 0 0 0 3px rgba(253, 94, 2, 0.16);
+}
+
+@media (max-width: 800px) {
+  .store-actions .store-visitor-auth-bar {
+    gap: 6px;
+  }
+
+  .store-actions .store-visitor-auth-bar .store-visitor-badge {
+    font-size: 12px !important;
+    padding: 5px 10px !important;
+  }
+
+  .store-actions .store-visitor-auth-bar .store-visitor-login-btn,
+  .store-actions .store-visitor-auth-bar .store-visitor-register-btn {
+    font-size: 13.5px !important;
+    padding: 7px 12px !important;
+  }
+}
+
+@media (max-width: 520px) {
+  .store-visitor-auth-bar {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

@@ -39,6 +39,13 @@ async function api(path, opt = {}) {
     const r = await fetch(API + path, { ...fetchOpt, headers: { 'x-request-id': reqId, 'content-type': 'application/json', ...(fetchOpt.headers || {}), ...(token ? { authorization: 'Bearer ' + token } : {}) } });
     if (!r.ok) {
       if (r.status === 401 && token && !path.includes('/api/auth/login')) {
+        if (opt?.silentAuthError) {
+          let e;
+          try { e = await r.json(); } catch { }
+          const err = new Error(e?.error || `HTTP ${r.status}`);
+          err.status = 401;
+          throw err;
+        }
         localStorage.removeItem('xv_token');
         localStorage.removeItem('xv_user');
         token = null;
@@ -533,6 +540,7 @@ async function roleRealtimeRefresh(type, payload) {
           }
         }
       } else if (role === 'Loja Online') {
+        if (isStoreVisitor()) return;
         if (type === 'orders_changed' || type === 'tab_focused') {
           const navActive = document.querySelector('.store-nav.active');
           const recentlyFetched = Date.now() - (window._lastLojaPedidosFetchAt || 0) < 1500;
@@ -594,35 +602,138 @@ function openPdfViewerModal(pdfUrl, filename, blob) { closePdfViewerModal(); con
 async function downloadAuthFile(url, filename) { try { const targetUrl = resolveApiUrl(url); const authedUrl = getAuthPdfUrl(targetUrl); if (window.AndroidApp?.openPdf) { try { window.AndroidApp.openPdf(authedUrl, filename || 'documento.pdf') } catch (_) { } } const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); console.log(`[${reqId}] GET ${targetUrl}`); const r = await fetch(targetUrl, { headers: { 'x-request-id': reqId, ...(token ? { authorization: 'Bearer ' + token } : {}) } }); if (!r.ok) throw new Error('Não foi possível abrir o documento'); const b = await r.blob(); openPdfViewerModal(authedUrl, filename, b) } catch (e) { if (window.AndroidApp?.openPdf) { try { window.AndroidApp.openPdf(getAuthPdfUrl(url), filename || 'documento.pdf'); return } catch (_) { } } alert(e.message) } }
 function exportSellerCatalogPdf() { return downloadAuthFile('/api/catalog/export.pdf', 'xiquim-vargas-catalogo.pdf'); }
 window.exportSellerCatalogPdf = exportSellerCatalogPdf;
-function logout() { localStorage.removeItem('xv_token'); localStorage.removeItem('xv_user'); token = null; me = null; loginPage() }
-function loginPage() {
+window._storePendingIntent = window._storePendingIntent || null;
+window._storeAuthBannerMsg = window._storeAuthBannerMsg || '';
+window._storePostAuthCartNoticeHtml = window._storePostAuthCartNoticeHtml || '';
+function isStoreVisitor() {
+  return !token || !me || String(me.role || '').toLowerCase().trim() !== 'web_client';
+}
+window.isStoreVisitor = isStoreVisitor;
+function ensureStoreRealtimeInit() {
+  if (Realtime._roleInitialized) return;
+  Realtime._roleInitialized = true;
+  Realtime.init((type, payload) => roleRealtimeRefresh(type, payload));
+}
+function saveVisitorCartToStorage() {
+  if (!isStoreVisitor()) return;
+  try {
+    sessionStorage.setItem('xv_store_visitor_cart', JSON.stringify(window.lojaCart || {}));
+  } catch (_) { }
+}
+function restoreVisitorCartFromStorage() {
+  try {
+    const raw = sessionStorage.getItem('xv_store_visitor_cart');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean = {};
+    for (const [id, q] of Object.entries(parsed)) {
+      const n = Math.floor(Number(q));
+      if (id && Number.isFinite(n) && n > 0) clean[id] = Math.min(99999, n);
+    }
+    return clean;
+  } catch (_) {
+    return {};
+  }
+}
+function getVisitorSelectedBairro() {
+  try {
+    return String(sessionStorage.getItem('xv_store_visitor_bairro') || '').trim();
+  } catch (_) {
+    return '';
+  }
+}
+function setVisitorSelectedBairro(bairro) {
+  const clean = String(bairro || '').trim();
+  try {
+    if (clean) sessionStorage.setItem('xv_store_visitor_bairro', clean);
+    else sessionStorage.removeItem('xv_store_visitor_bairro');
+  } catch (_) { }
+}
+function logout() {
+  localStorage.removeItem('xv_token');
+  localStorage.removeItem('xv_user');
+  token = null;
+  me = null;
+  if (document.body.dataset.role === 'Loja Online') {
+    window._storeProfileCache = null;
+    window._storeCartForecastState = null;
+    window._storePendingIntent = null;
+    window._storeAuthBannerMsg = '';
+    window._storePostAuthCartNoticeHtml = '';
+  }
+  loginPage();
+}
+function openStoreAuthScreen(defaultMode = 'login', intentBannerMsg = '') {
+  const mode = defaultMode === 'register' ? 'register' : 'login';
+  window._storeAuthBannerMsg = String(intentBannerMsg || '').trim();
+  loginPage({ mode, bannerMsg: window._storeAuthBannerMsg });
+}
+window.openStoreAuthScreen = openStoreAuthScreen;
+function backToStoreFromAuth() {
+  window._storePendingIntent = null;
+  window._storeAuthBannerMsg = '';
+  loja({ guest: true });
+}
+window.backToStoreFromAuth = backToStoreFromAuth;
+function loginPage(opts = {}) {
   const isStore = document.body.dataset.role === 'Loja Online';
   const roleName = esc(document.body.dataset.role || 'Operação');
   const srvUrl = (typeof API !== 'undefined' && API) ? API : (window.location.origin || 'https://xiquim-vargas-erp.onrender.com');
   const hasAppConfig = typeof window !== 'undefined' && window.AndroidApp && typeof window.AndroidApp.openConfig === 'function';
+  const bannerMsg = isStore ? String((opts && opts.bannerMsg !== undefined ? opts.bannerMsg : window._storeAuthBannerMsg) || '').trim() : '';
+  const initialMode = (opts && (opts.mode === 'login' || opts.mode === 'register')) ? opts.mode : '';
   document.body.innerHTML = `<div class="login"><div class="loginbox">
+    ${isStore ? `<div style="display:flex;justify-content:flex-start;margin-bottom:12px"><button type="button" class="btn store-auth-back-btn" onclick="backToStoreFromAuth()">← Voltar para a Loja</button></div>` : ''}
     <img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas">
     <h1>${roleName}</h1>
-    ${isStore ? `<p style="color:#ffffff">Escolha como deseja acessar a Loja Online.</p><div class="actions" style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button class="btn primary" onclick="storeAuthMode('login')">Fazer Login</button><button class="btn" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="storeAuthMode('register')">Cadastre-se</button></div><div id="storeAuthBox"></div>` : `<p style="color:#ffffff">Entre com suas credenciais para acessar sua operação.</p><form id="roleLoginForm"><div class="field"><label style="color:#ffffff">E-mail, Usuário ou Telefone</label><input name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Seu e-mail, usuário ou telefone" required></div><br><div class="field"><label style="color:#ffffff">Senha</label><div style="display:flex;gap:6px"><input name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Sua senha" required style="flex:1"><button type="button" class="btn" tabindex="-1" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=this.previousElementSibling; x.type=x.type==='password'?'text':'password'">👁</button></div></div><br><button class="btn primary" type="submit" style="width:100%;padding:13px;font-weight:700">Entrar na operação</button></form>`}
+    ${isStore ? `${bannerMsg ? `<div class="store-auth-intent-banner" role="status">${esc(bannerMsg)}</div>` : ''}<p style="color:#ffffff">Escolha como deseja acessar a Loja Online.</p><div class="actions" style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button type="button" id="btnStoreAuthLogin" class="btn ${initialMode === 'register' ? '' : 'primary'}" onclick="storeAuthMode('login')">Fazer Login</button><button type="button" id="btnStoreAuthRegister" class="btn ${initialMode === 'register' ? 'primary' : ''}" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="storeAuthMode('register')">Cadastre-se</button></div><div id="storeAuthBox"></div>` : `<p style="color:#ffffff">Entre com suas credenciais para acessar sua operação.</p><form id="roleLoginForm"><div class="field"><label style="color:#ffffff">E-mail, Usuário ou Telefone</label><input name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Seu e-mail, usuário ou telefone" required></div><br><div class="field"><label style="color:#ffffff">Senha</label><div style="display:flex;gap:6px"><input name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Sua senha" required style="flex:1"><button type="button" class="btn" tabindex="-1" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=this.previousElementSibling; x.type=x.type==='password'?'text':'password'">👁</button></div></div><br><button class="btn primary" type="submit" style="width:100%;padding:13px;font-weight:700">Entrar na operação</button></form>`}
     <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.1);text-align:center;">
       <small style="color:#94a3b8;font-size:12px;display:block">Servidor conectado:</small>
       <code style="color:#38bdf8;font-size:11px;word-break:break-all">${srvUrl}</code>
       ${hasAppConfig ? `<div style="margin-top:8px"><button type="button" class="btn" style="padding:6px 14px;font-size:12px;background:rgba(255,255,255,0.08);color:#e2e8f0;border:1px solid rgba(255,255,255,0.15);" onclick="window.AndroidApp.openConfig()">⚙ Trocar Endereço do Servidor</button></div>` : ''}
     </div>
   </div></div><div id="toastRoleBox" class="toast"></div>`;
-  if (!isStore) document.getElementById('roleLoginForm').addEventListener('submit', doLogin)
+  if (!isStore) {
+    document.getElementById('roleLoginForm').addEventListener('submit', doLogin);
+  } else if (initialMode) {
+    storeAuthMode(initialMode);
+  }
 }
-function storeAuthMode(mode) { const box = $('#storeAuthBox'); if (mode === 'login') { box.innerHTML = `<form id="roleLoginForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">E-mail, Usuário ou Telefone</label><input name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Ex: seu e-mail" required></div><div class="field"><label style="color:#ffffff">Senha</label><div style="display:flex;gap:6px"><input name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required style="flex:1"><button type="button" class="btn" tabindex="-1" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=this.previousElementSibling; x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" style="width:100%">Fazer Login</button></form>`; $('#roleLoginForm').addEventListener('submit', doLogin); return } storeRegister() }
+function storeAuthMode(mode) {
+  const box = $('#storeAuthBox');
+  if (!box) return;
+  const btnLogin = $('#btnStoreAuthLogin');
+  const btnReg = $('#btnStoreAuthRegister');
+  if (btnLogin && btnReg) {
+    btnLogin.classList.toggle('primary', mode === 'login');
+    btnReg.classList.toggle('primary', mode === 'register');
+  }
+  if (mode === 'login') {
+    box.innerHTML = `<form id="roleLoginForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">E-mail, Usuário ou Telefone</label><input name="email" type="text" inputmode="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Ex: seu e-mail" required></div><div class="field"><label style="color:#ffffff">Senha</label><div style="display:flex;gap:6px"><input name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required style="flex:1"><button type="button" class="btn" tabindex="-1" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=this.previousElementSibling; x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" type="submit" style="width:100%">Fazer Login</button></form>`;
+    $('#roleLoginForm').addEventListener('submit', doLogin);
+    return;
+  }
+  storeRegister();
+}
 const DEFAULT_GV_BAIRROS_ROLE = ['Altinópolis', 'Alto Esplanada', 'Asteca', 'Bela Vista', 'Belvedere', 'Betel', 'Canaã', 'Capim', 'Carapina', 'Caravelas', 'Cardo', 'Castanheira', 'Centro', 'Chácara Braúnas', 'Cidade Jardim', 'Cidade Nova', 'Conquista', 'Distrito Industrial', 'Elvamar', 'Esperança', 'Esplanada', 'Esplanadinha', 'Fazenda Arnô', 'Figueira do Rio Doce', 'Floresta', 'Fraternidade', 'Grã-Duquesa', 'Ilha dos Araújos', 'Jardim Alice', 'Jardim Atalaia', 'Jardim do Trevo', 'Jardim Ipê', 'Jardim Pérola', 'Jardim Primavera', 'JK 1', 'JK 2', 'JK 3', 'Kennedy', 'Lagoa Santa', 'Lourdes', 'Mãe de Deus', 'Maria Eugênia', 'Mirante', 'Monte Carmelo', 'Morada do Acampamento', 'Morada do Vale', 'Morada do Vale II', 'Morada do Vale III', 'Nossa Senhora das Graças', 'Nossa Senhora de Fátima', 'Nova JK', 'Nova Vila Bretas', 'Novo Horizonte', 'Palmeiras', 'Parque das Aroeiras', 'Parque Olímpico', 'Penha', 'Planalto', 'Recanto dos Sonhos', 'Retiro dos Lagos', 'Sagrada Família', 'Santa Efigênia', 'Santa Helena', 'Santa Paula', 'Santa Rita', 'Santa Terezinha', 'Santo Antônio', 'Santos Dumont', 'São Cristóvão', 'São Geraldo', 'São José', 'São Paulo', 'São Pedro', 'São Raimundo', 'São Tarcísio', 'Sertão do Rio Doce', 'SIR', 'Sítio das Flores', 'Tiradentes', 'Turmalina', 'Universitário', 'Vale do Sol', 'Vale Pastoril', 'Vale Verde', 'Vera Cruz', 'Vila Bretas', 'Vila dos Montes', 'Vila Império', 'Vila Isa', 'Vila Mariana', 'Vila Ozanan', 'Vila Parque Ibituruna', 'Vila Rica', 'Vila União', 'Village da Serra', 'Vista Alegre', 'Vitória'];
 async function loadCityBairrosForRole() { try { const res = await api('/api/city-bairros'); if (Array.isArray(res?.items) && res.items.length) { window._roleCityBairros = res.items; try { await offlinePut('kv', 'cityBairros', res.items) } catch (_) { } return res.items } } catch (_) { try { const cached = await offlineGet('kv', 'cityBairros'); if (Array.isArray(cached) && cached.length) return cached } catch (__) { } } return window._roleCityBairros || DEFAULT_GV_BAIRROS_ROLE }
 async function storeRegister() {
   const box = $('#storeAuthBox') || $('#registerBox');
   if (!box) return;
-  const bairros = await loadCityBairrosForRole();
-  box.innerHTML = `<form id="storeRegisterForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">Nome</label><input name="nome" required></div><div class="field"><label style="color:#ffffff">E-mail</label><input name="email" type="email" autocomplete="email" required></div><div class="field"><label style="color:#ffffff">Telefone</label><input name="telefone" type="tel" autocomplete="tel" maxlength="40" required></div><div class="field"><label style="color:#ffffff">Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" required></div><div class="field"><label style="color:#ffffff">Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled selected>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}</select><div id="storeRegisterBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label style="color:#ffffff">Cidade / UF</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select><input type="hidden" name="estado" value="MG"></div><div class="field"><label style="color:#ffffff">Criar senha</label><div style="display:flex;gap:6px"><input id="regPassword" name="password" type="password" minlength="8" required style="flex:1"><button type="button" class="btn" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=$('#regPassword');x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" style="width:100%">Criar cadastro</button></form>`;
-  bindStoreBairroPreview($('#storeRegisterForm select[name="bairro"]'), $('#storeRegisterBairroPreview'));
+  const baseBairros = await loadCityBairrosForRole();
+  const preselectedBairro = String(window._storePendingIntent?.bairro || getVisitorSelectedBairro() || '').trim();
+  const bairros = preselectedBairro && !baseBairros.some(b => String(b).trim().toLowerCase() === preselectedBairro.toLowerCase())
+    ? [preselectedBairro, ...baseBairros]
+    : baseBairros;
+  const hasPreselected = Boolean(preselectedBairro && bairros.some(b => String(b).trim().toLowerCase() === preselectedBairro.toLowerCase()));
+  box.innerHTML = `<form id="storeRegisterForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">Nome</label><input name="nome" required></div><div class="field"><label style="color:#ffffff">E-mail</label><input name="email" type="email" autocomplete="email" required></div><div class="field"><label style="color:#ffffff">Telefone</label><input name="telefone" type="tel" autocomplete="tel" maxlength="40" required></div><div class="field"><label style="color:#ffffff">Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" required></div><div class="field"><label style="color:#ffffff">Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!hasPreselected ? 'selected' : ''}>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${preselectedBairro && String(b).trim().toLowerCase() === preselectedBairro.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select><div id="storeRegisterBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label style="color:#ffffff">Cidade / UF</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select><input type="hidden" name="estado" value="MG"></div><div class="field"><label style="color:#ffffff">Criar senha</label><div style="display:flex;gap:6px"><input id="regPassword" name="password" type="password" minlength="8" required style="flex:1"><button type="button" class="btn" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=$('#regPassword');x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" type="submit" style="width:100%">Criar cadastro</button></form>`;
+  bindStoreBairroPreview($('#storeRegisterForm select[name="bairro"]'), $('#storeRegisterBairroPreview'), { immediate: hasPreselected });
   $('#storeRegisterForm').onsubmit = async e => {
     e.preventDefault();
+    const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+    const origText = submitBtn ? submitBtn.textContent : 'Criar cadastro';
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Criando cadastro…'; }
     try {
       const x = await api('/api/store/register', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget))) });
       if (!x || !x.token) throw new Error(x?.error || 'Não foi possível concluir o cadastro.');
@@ -631,8 +742,11 @@ async function storeRegister() {
       window._storeProfileCache = null;
       safeStorageSet('xv_token', token);
       safeStorageSet('xv_user', JSON.stringify(x.user || {}));
-      await renderRole();
-    } catch (err) { alert(err.message); }
+      await completeStorePostAuth();
+    } catch (err) {
+      alert(err.message);
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = origText; }
+    }
   };
 }
 async function doLogin(e) {
@@ -640,6 +754,7 @@ async function doLogin(e) {
   const form = e.currentTarget;
   if (!(form instanceof HTMLFormElement)) return alert('Não foi possível identificar o formulário de login. Atualize a página e tente novamente.');
   const submit = form.querySelector('button[type=submit]');
+  const origSubmitText = submit ? submit.textContent : 'Entrar na operação';
   if (submit) { submit.disabled = true; submit.textContent = 'Entrando…' }
   try {
     const rawData = Object.fromEntries(new FormData(form));
@@ -652,6 +767,9 @@ async function doLogin(e) {
     }
     const pageRole = document.body.dataset.role;
     const userRole = String(x.user?.role || '').toLowerCase().trim();
+    if (pageRole === 'Loja Online' && userRole !== 'web_client') {
+      throw new Error(`Esta interface (Loja Online) é exclusiva para contas de clientes da loja (${x.user?.role || 'indefinido'}).`);
+    }
     if (pageRole && userRole && !isRoleAllowed(pageRole, userRole)) {
       throw new Error(`Esta interface (${pageRole}) não corresponde ao seu perfil de acesso (${x.user?.role || 'indefinido'}). Faça login com o perfil correspondente.`);
     }
@@ -659,10 +777,14 @@ async function doLogin(e) {
     me = x.user;
     safeStorageSet('xv_token', token);
     safeStorageSet('xv_user', JSON.stringify(x.user || {}));
-    await renderRole();
+    if (pageRole === 'Loja Online') {
+      await completeStorePostAuth();
+    } else {
+      await renderRole();
+    }
   } catch (err) {
     alert(err.message);
-    if (submit) { submit.disabled = false; submit.textContent = 'Entrar na operação' }
+    if (submit) { submit.disabled = false; submit.textContent = origSubmitText; }
   }
 }
 function userFromToken(t) { try { const p = String(t || '').split('.')[1]; if (!p) return null; let b64 = p.replace(/-/g, '+').replace(/_/g, '/'); while (b64.length % 4 !== 0) b64 += '='; const jsonStr = decodeURIComponent(atob(b64).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')); const d = JSON.parse(jsonStr); return d ? { id: d.sub, role: d.role, email: d.email, nome: d.nome } : null } catch { try { let b64 = String(t || '').split('.')[1].replace(/-/g, '+').replace(/_/g, '/'); while (b64.length % 4 !== 0) b64 += '='; const d = JSON.parse(atob(b64)); return d ? { id: d.sub, role: d.role, email: d.email, nome: d.nome } : null } catch { return null } } }
@@ -685,6 +807,54 @@ function isRoleAllowed(pageRole, rawRole) {
   return true;
 }
 async function initRole() {
+  const pageRole = document.body.dataset.role;
+  if (pageRole === 'Loja Online') {
+    if (!token) return loja({ guest: true });
+    let cachedObj = null;
+    const cachedMe = localStorage.getItem('xv_user');
+    if (cachedMe) { try { cachedObj = JSON.parse(cachedMe); } catch { } }
+    if (cachedObj) me = cachedObj;
+    if (!me || !me.role) {
+      const tm = userFromToken(token);
+      if (tm) me = { ...(me || {}), ...tm };
+    }
+    try {
+      const m = await api('/api/me', { silentAuthError: true });
+      if (!m?.user) {
+        throw Object.assign(new Error('Sessão inválida'), { status: 401 });
+      }
+      const fetchedRole = String(m.user.role || '').toLowerCase().trim();
+      if (fetchedRole !== 'web_client') {
+        // Preserva xv_token e xv_user do perfil interno em outra aba do mesmo navegador
+        token = null;
+        me = null;
+        return loja({ guest: true });
+      }
+      me = m.user;
+      safeStorageSet('xv_user', JSON.stringify(me));
+      ensureStoreRealtimeInit();
+      await renderRole();
+    } catch (err) {
+      const roleCached = String(me?.role || '').toLowerCase().trim();
+      if ((!navigator.onLine || err.name === 'TypeError' || err.message?.includes('fetch') || err.message?.includes('NetworkError') || err.message?.includes('Failed to fetch')) && me && roleCached === 'web_client') {
+        console.warn('Operando offline com sessão em cache');
+        await renderRole();
+        return;
+      }
+      if (err.status === 401 || err.message?.includes('401') || err.message?.includes('Token') || err.message?.includes('jwt') || err.message?.includes('Sessão')) {
+        localStorage.removeItem('xv_token');
+        localStorage.removeItem('xv_user');
+        token = null;
+        me = null;
+        return loja({ guest: true });
+      }
+      token = null;
+      me = null;
+      return loja({ guest: true });
+    }
+    return;
+  }
+
   if (!token) return loginPage();
   const cachedMe = localStorage.getItem('xv_user');
   if (cachedMe) { try { me = JSON.parse(cachedMe) } catch { } }
@@ -696,6 +866,7 @@ async function initRole() {
     }
     me = m.user;
     safeStorageSet('xv_user', JSON.stringify(me));
+    Realtime._roleInitialized = true;
     Realtime.init((type, payload) => roleRealtimeRefresh(type, payload));
     await renderRole();
   } catch (err) {
@@ -720,8 +891,17 @@ async function initRole() {
 function mobileHeader(title, subtitle, logo = '/assets/institucional/01_Logo_Xiquim_Vargas_HD.png', dark = false) { const isOff = typeof navigator.onLine === 'boolean' && !navigator.onLine; return `<header class="mobile-header"><div class="mobile-header-row"><img class="xv-logo" src="${logo}" alt="Xiquim Vargas"><div style="margin-left:auto;display:flex;align-items:center;gap:8px"><span id="roleOfflineIndicator" style="display:${isOff ? 'inline-flex' : 'none'};background:#e11d48;color:#fff;font-weight:700;font-size:11px;padding:3px 8px;border-radius:12px">OFFLINE</span><button class="btn" style="background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.25);color:#fff" onclick="logout()">⇥</button></div></div><div style="margin-top:8px"><strong style="font-size:21px">${title}</strong><div class="mobile-user" style="color:#FD5E02!important;font-weight:700">${subtitle}</div></div></header>` }
 function bottom(active) { return `<nav class="bottom-nav"><button class="${active === 'home' ? 'active' : ''}" onclick="roleHome()"><span class="ico">⌂</span>Início</button><button class="${active === 'clients' ? 'active' : ''}" onclick="seller()"><span class="ico">♙</span>Clientes</button><button class="${active === 'orders' ? 'active' : ''}" onclick="sellerOrders()"><span class="ico">▣</span>Pedidos</button></nav>` }
 async function renderRole() {
-  const role = document.body.dataset.role; let userRole = String(me?.role || '').toLowerCase().trim(); if (!userRole && token) { const tm = userFromToken(token); if (tm?.role) { me = { ...(me || {}), ...tm }; userRole = String(tm.role).toLowerCase().trim() } } if (role && userRole && !isRoleAllowed(role, userRole)) { localStorage.removeItem('xv_token'); localStorage.removeItem('xv_user'); token = null; me = null; alert(`Esta interface (${role}) não corresponde ao seu perfil de acesso (${me?.role || 'indefinido'}).\n\nPor favor, faça login com uma conta de perfil compatível ou Administrador.`); return loginPage() }
-  if (role === 'Vendedor Externo') return seller(); if (role === 'Frente de Loja / PDV') return pdv(); if (role === 'Loja Online') return loja(); return driver()
+  const role = document.body.dataset.role; let userRole = String(me?.role || '').toLowerCase().trim(); if (!userRole && token) { const tm = userFromToken(token); if (tm?.role) { me = { ...(me || {}), ...tm }; userRole = String(tm.role).toLowerCase().trim() } }
+  if (role === 'Loja Online') {
+    if (!token || !me || userRole !== 'web_client') {
+      token = null;
+      me = null;
+      return loja({ guest: true });
+    }
+    return loja();
+  }
+  if (role && userRole && !isRoleAllowed(role, userRole)) { localStorage.removeItem('xv_token'); localStorage.removeItem('xv_user'); token = null; me = null; alert(`Esta interface (${role}) não corresponde ao seu perfil de acesso (${me?.role || 'indefinido'}).\n\nPor favor, faça login com uma conta de perfil compatível ou Administrador.`); return loginPage() }
+  if (role === 'Vendedor Externo') return seller(); if (role === 'Frente de Loja / PDV') return pdv(); return driver()
 }
 window.openCrmWhatsApp = function (phone, clientName, days, topProductsJson) {
   const cleanPhone = String(phone || '').replace(/\D/g, '');
@@ -2761,6 +2941,7 @@ async function submitPDV() {
 }
 
 window._storeDeliveryMode = window._storeDeliveryMode || 'ENTREGA';
+window.lojaDeliveryMode = window._storeDeliveryMode;
 window._storeProfileCache = window._storeProfileCache || null;
 window._storeCartForecastState = window._storeCartForecastState || null;
 window._storePaymentState = window._storePaymentState || { forma: '', creditMode: 'A_VISTA', installments: '2' };
@@ -2782,6 +2963,7 @@ function storeApplyConfigResponse(sc) {
   if (!window.storeCfgMeta.pickup.enabled || window._storeDeliveryMode !== 'RETIRADA') {
     window._storeDeliveryMode = 'ENTREGA';
   }
+  window.lojaDeliveryMode = window._storeDeliveryMode;
   return cfg;
 }
 
@@ -2929,29 +3111,223 @@ function bindStoreBairroPreview(selectEl, previewEl, { immediate = false } = {})
   }
 }
 
-async function loja() {
+async function loja(opts = {}) {
   window._storeProfileCache = null;
   window._storeCartForecastState = null;
   window._storeCartInlineAlert = '';
-  const [c, p, sc, cats] = await Promise.all([api('/api/clients'), api('/api/products'), api('/api/store-config'), api('/api/categories')]);
-  const cfg = storeApplyConfigResponse(sc);
-  window.lojaProducts = p.items;
-  window.lojaCategories = cats.categorias;
-  window.lojaSubcategories = cats.subcategorias;
-  window.lojaCart = window.lojaCart || {};
-  const activeIds = new Set(window.lojaProducts.map(x => x.id));
-  const removed = Object.keys(window.lojaCart).filter(id => !activeIds.has(id));
-  for (const id of removed) delete window.lojaCart[id];
-  if (removed.length) setTimeout(() => alert(`${removed.length} produto(s) indisponível(is) foram removidos automaticamente do carrinho.`), 0);
-  window.lojaClientId = c.items[0]?.id || '';
-  if (window.lojaClientId) {
-    try {
-      const priced = await api('/api/products?cliente_id=' + encodeURIComponent(window.lojaClientId));
-      window.lojaProducts = priced.items;
-    } catch (error) { console.warn('Falha ao atualizar precos da loja', error); }
+  const guestMode = Boolean(opts?.guest) || isStoreVisitor();
+  let cfg = {};
+
+  if (guestMode) {
+    const [catRes, sc] = await Promise.all([api('/api/store/catalog'), api('/api/store-config')]);
+    cfg = storeApplyConfigResponse(sc);
+    window.lojaProducts = Array.isArray(catRes?.items) ? catRes.items : [];
+    window.lojaCategories = Array.isArray(catRes?.categorias) ? catRes.categorias : [];
+    window.lojaSubcategories = Array.isArray(catRes?.subcategorias) ? catRes.subcategorias : [];
+    window.lojaClientId = '';
+    const storedCart = restoreVisitorCartFromStorage();
+    const currentCart = (window.lojaCart && typeof window.lojaCart === 'object') ? window.lojaCart : {};
+    window.lojaCart = Object.keys(currentCart).length ? { ...currentCart } : storedCart;
+    const activeVisitorIds = new Map(window.lojaProducts.map(x => [x.id, x]));
+    const removedVisitor = [];
+    for (const id of Object.keys(window.lojaCart)) {
+      const prod = activeVisitorIds.get(id);
+      if (!prod || Number(prod.esgotado) === 1 || Number(window.lojaCart[id]) <= 0) {
+        if (Number(window.lojaCart[id]) > 0) removedVisitor.push(id);
+        delete window.lojaCart[id];
+      }
+    }
+    saveVisitorCartToStorage();
+    if (removedVisitor.length && !opts?.skipRemovedAlert) {
+      setTimeout(() => toastStore(`${removedVisitor.length} item(ns) indisponível(is) ou esgotado(s) foi(ram) removido(s) do carrinho.`), 0);
+    }
+  } else {
+    const [c, p, sc, cats] = await Promise.all([api('/api/clients'), api('/api/products'), api('/api/store-config'), api('/api/categories')]);
+    cfg = storeApplyConfigResponse(sc);
+    window.lojaProducts = p.items;
+    window.lojaCategories = cats.categorias;
+    window.lojaSubcategories = cats.subcategorias;
+    window.lojaCart = window.lojaCart || {};
+    if (!opts?.skipRemovedAlert) {
+      const activeIds = new Set(window.lojaProducts.map(x => x.id));
+      const removed = Object.keys(window.lojaCart).filter(id => !activeIds.has(id));
+      for (const id of removed) delete window.lojaCart[id];
+      if (removed.length) setTimeout(() => alert(`${removed.length} produto(s) indisponível(is) foram removidos automaticamente do carrinho.`), 0);
+    }
+    window.lojaClientId = c.items[0]?.id || '';
+    if (window.lojaClientId) {
+      try {
+        const priced = await api('/api/products?cliente_id=' + encodeURIComponent(window.lojaClientId));
+        window.lojaProducts = priced.items;
+      } catch (error) { console.warn('Falha ao atualizar precos da loja', error); }
+    }
   }
-  document.body.innerHTML = `<div><header class="store-header"><img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas"><nav class="store-links"><button class="store-nav active" onclick="lojaCatalogo()">Catálogo</button><button class="store-nav" onclick="lojaPedidos()">Pedidos</button><button class="store-nav" onclick="lojaPerfil()">Perfil</button><button class="store-nav" onclick="lojaSobreNos()">Sobre Nós</button><button class="store-nav store-nav-contact" onclick="lojaFaleConosco()" title="Fale com nosso atendimento">📞 Fale Conosco</button></nav><div class="store-actions"><span>♙ ${esc(me.nome)}</span><button class="btn cart-button" onclick="openCart()">🛒 <b id="cartCount">0</b></button><button class="btn" onclick="logout()">⇥</button></div></header><main id="storeMain"></main><footer class="store-footer"><strong>Xiquim Vargas</strong><div style="margin-top:7px">${esc(cfg['store.footer'] || 'Pedido, catálogo e operação integrados.')}</div></footer><div id="cartDrawer"></div></div>`;
+
+  const actionsHtml = guestMode
+    ? `<div class="store-actions"><div class="store-visitor-auth-bar"><span class="store-visitor-badge">Visitante</span><button type="button" class="btn store-visitor-login-btn" onclick="openStoreAuthScreen('login')">Entrar</button><button type="button" class="btn primary store-visitor-register-btn" onclick="openStoreAuthScreen('register')">Cadastre-se</button></div><button class="btn cart-button" onclick="openCart()">🛒 <b id="cartCount">0</b></button></div>`
+    : `<div class="store-actions"><span>♙ ${esc(me.nome)}</span><button class="btn cart-button" onclick="openCart()">🛒 <b id="cartCount">0</b></button><button class="btn" onclick="logout()">⇥</button></div>`;
+
+  document.body.innerHTML = `<div><header class="store-header"><img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas"><nav class="store-links"><button class="store-nav active" onclick="lojaCatalogo()">Catálogo</button><button class="store-nav" onclick="lojaPedidos()">Pedidos</button><button class="store-nav" onclick="lojaPerfil()">Perfil</button><button class="store-nav" onclick="lojaSobreNos()">Sobre Nós</button><button class="store-nav store-nav-contact" onclick="lojaFaleConosco()" title="Fale com nosso atendimento">📞 Fale Conosco</button></nav>${actionsHtml}</header><main id="storeMain"></main><footer class="store-footer"><strong>Xiquim Vargas</strong><div style="margin-top:7px">${esc(cfg['store.footer'] || 'Pedido, catálogo e operação integrados.')}</div></footer><div id="cartDrawer"></div></div>`;
+  updateCartCount();
   lojaCatalogo();
+}
+
+async function reconcileVisitorCartAfterAuth(preAuthCart = {}, preAuthPriceMap = new Map()) {
+  const entries = Object.entries(preAuthCart || {}).filter(([, q]) => Number(q) > 0);
+  const clearVisitorStorage = () => {
+    try {
+      sessionStorage.removeItem('xv_store_visitor_cart');
+      sessionStorage.removeItem('xv_store_visitor_bairro');
+    } catch (_) { }
+  };
+
+  if (!entries.length) {
+    clearVisitorStorage();
+    return { hasChanges: false, hasRemovals: false, noticeText: '', noticeHtml: '', shortToast: '' };
+  }
+
+  const cartIds = entries.map(([id]) => id);
+  let availMap = new Map();
+  try {
+    const availRes = await api('/api/store/availability?ids=' + encodeURIComponent(cartIds.join(',')));
+    availMap = new Map((availRes?.items || []).map(x => [x.produto_id, x]));
+  } catch (err) {
+    console.warn('Falha ao consultar disponibilidade pós-login:', err);
+  }
+
+  const prodMap = new Map((window.lojaProducts || []).map(x => [x.id, x]));
+  const nextCart = {};
+  const removedNotices = [];
+  const adjustedNotices = [];
+  const priceNotices = [];
+
+  for (const [id, rawQty] of entries) {
+    const qty = Math.max(0, Math.floor(Number(rawQty) || 0));
+    if (!qty) continue;
+    const prod = prodMap.get(id);
+    const avail = availMap.get(id);
+    const isSoldOut = !prod || Number(prod.esgotado) === 1 || (avail && (Number(avail.esgotado) === 1 || Number(avail.quantidade_disponivel) <= 0));
+    if (isSoldOut) {
+      removedNotices.push(`${prod?.nome || preAuthPriceMap.get(id)?.nome || 'Produto'}: indisponível/esgotado`);
+      continue;
+    }
+    const maxAvail = avail ? Math.max(0, Number(avail.quantidade_disponivel) || 0) : qty;
+    const finalQty = Math.min(qty, maxAvail);
+    if (finalQty <= 0) {
+      removedNotices.push(`${prod.nome}: indisponível/esgotado`);
+      continue;
+    }
+    nextCart[id] = finalQty;
+    if (finalQty < qty) {
+      adjustedNotices.push(`${prod.nome}: quantidade ajustada de ${qty} para ${finalQty} (estoque disponível)`);
+    }
+    const oldInfo = preAuthPriceMap.get(id);
+    const newPrice = priceForLine(prod, finalQty);
+    if (oldInfo && Math.abs(Number(oldInfo.price) - newPrice) > 0.009) {
+      priceNotices.push(`${prod.nome}: ${money(oldInfo.price)} → ${money(newPrice)}/un`);
+    }
+  }
+
+  window.lojaCart = nextCart;
+  updateCartCount();
+  clearVisitorStorage();
+
+  const allLines = [];
+  if (removedNotices.length) allLines.push(`Removido(s) por indisponibilidade: ${removedNotices.join('; ')}.`);
+  if (adjustedNotices.length) allLines.push(`Quantidade(s) ajustada(s): ${adjustedNotices.join('; ')}.`);
+  if (priceNotices.length) allLines.push(`Preço atualizado conforme sua tabela comercial: ${priceNotices.join('; ')}.`);
+
+  const hasChanges = allLines.length > 0;
+  const hasRemovals = removedNotices.length > 0 || adjustedNotices.length > 0;
+  const noticeText = allLines.join(' ');
+  const noticeHtml = hasChanges
+    ? `<div class="store-holiday-alert" style="margin:10px 0;background:#fff7ed;border-color:#fdba74;border-left-color:#fd5e02;color:#7c2d12" role="status"><strong>ℹ️ Carrinho atualizado após login:</strong><ul style="margin:6px 0 0;padding-left:18px">${allLines.map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>`
+    : '';
+  const shortToast = hasChanges
+    ? (hasRemovals ? 'Alguns itens do carrinho foram atualizados conforme disponibilidade.' : 'Preços do carrinho atualizados conforme sua tabela.')
+    : '';
+
+  return { hasChanges, hasRemovals, noticeText, noticeHtml, shortToast };
+}
+
+async function completeStorePostAuth() {
+  const storedCart = restoreVisitorCartFromStorage();
+  const memCart = (window.lojaCart && typeof window.lojaCart === 'object') ? window.lojaCart : {};
+  const preAuthCart = Object.keys(memCart).length ? { ...memCart } : storedCart;
+  const preAuthPriceMap = new Map((window.lojaProducts || []).map(p => [
+    p.id,
+    { nome: p.nome, price: priceForLine(p, Number(preAuthCart[p.id] || 1)) }
+  ]));
+
+  const intent = window._storePendingIntent || null;
+  window._storePendingIntent = null;
+  window._storeAuthBannerMsg = '';
+  window._storePostAuthCartNoticeHtml = '';
+
+  ensureStoreRealtimeInit();
+  await loja({ skipRemovedAlert: true });
+
+  const cartSummary = await reconcileVisitorCartAfterAuth(preAuthCart, preAuthPriceMap);
+  if (cartSummary.hasChanges) {
+    window._storeCartInlineAlert = cartSummary.noticeText;
+    window._storePostAuthCartNoticeHtml = cartSummary.noticeHtml;
+    toastRole(cartSummary.shortToast, cartSummary.hasRemovals);
+  }
+
+  if (intent?.type === 'view_orders') {
+    await lojaPedidos();
+    return;
+  }
+  if (intent?.type === 'view_profile') {
+    await lojaPerfil();
+    return;
+  }
+  if (intent?.type === 'checkout') {
+    const pickupMeta = storeGetPickupMeta();
+    const pickupDisabledNow = intent.deliveryMode === 'RETIRADA' && !pickupMeta.enabled;
+    const restoredMode = (intent.deliveryMode === 'RETIRADA' && pickupMeta.enabled) ? 'RETIRADA' : 'ENTREGA';
+    window._storeDeliveryMode = restoredMode;
+    window.lojaDeliveryMode = restoredMode;
+
+    if (pickupDisabledNow) {
+      const msg = 'A retirada na loja física foi desativada no momento. Seu carrinho foi direcionado para Entrega no endereço.';
+      window._storeCartInlineAlert = window._storeCartInlineAlert ? `${window._storeCartInlineAlert} ${msg}` : msg;
+    }
+
+    window._storePaymentState = {
+      forma: intent.paymentMethod || '',
+      creditMode: intent.cardModality || 'A_VISTA',
+      installments: intent.installments || '2',
+      trocoFor: intent.trocoFor || null
+    };
+
+    openCart();
+
+    const validItems = Object.entries(window.lojaCart || {}).filter(([, q]) => Number(q) > 0);
+    const total = validItems.reduce((s, [id, q]) => {
+      const p = (window.lojaProducts || []).find(x => x.id === id);
+      return s + (p ? Number(q) * priceForLine(p, q) : 0);
+    }, 0);
+    const minVal = Number(window.storeCfg?.['store.min_order_value'] || 0);
+    const meetsMin = !(minVal > 0 && total < minVal);
+
+    if (validItems.length > 0 && meetsMin && !pickupDisabledNow) {
+      await submitLoja();
+    }
+    return;
+  }
+
+  if (cartSummary.hasChanges) {
+    const storeMain = $('#storeMain');
+    if (storeMain) {
+      document.querySelector('#storePostAuthNotice')?.remove();
+      const div = document.createElement('div');
+      div.id = 'storePostAuthNotice';
+      div.style.cssText = 'max-width:960px;margin:12px auto;padding:0 14px;';
+      div.innerHTML = cartSummary.noticeHtml;
+      storeMain.prepend(div);
+    }
+  }
 }
 
 function lojaNav(active) { document.querySelectorAll('.store-nav').forEach(b => b.classList.toggle('active', b.textContent.toLowerCase().startsWith(active))) }
@@ -3239,6 +3615,10 @@ function storeExtractLegacyForecast(observacoes) {
 }
 
 async function lojaPedidos() {
+  if (isStoreVisitor()) {
+    window._storePendingIntent = { type: 'view_orders' };
+    return openStoreAuthScreen('login', 'Faça login ou cadastre-se para acessar seus pedidos.');
+  }
   lojaNav('ped');
   clearTimeout(_roleDebounce);
   window._lastLojaPedidosFetchAt = Date.now();
@@ -3311,6 +3691,10 @@ async function storeViewOrder(id) {
 
 function storeOrderModal(title, body) { const old = $('#storeOrderModal'); old?.remove(); const d = document.createElement('div'); d.id = 'storeOrderModal'; d.className = 'store-order-modal'; d.innerHTML = `<div class="store-order-overlay" onclick="if(event.target===this)document.querySelector('#storeOrderModal')?.remove()"><section class="store-order-dialog"><div class="panel-title"><h2>${title}</h2><button class="btn" onclick="document.querySelector('#storeOrderModal')?.remove()">×</button></div>${body}</section></div>`; document.body.appendChild(d) }
 async function lojaPerfil() {
+  if (isStoreVisitor()) {
+    window._storePendingIntent = { type: 'view_profile' };
+    return openStoreAuthScreen('login', 'Faça login ou cadastre-se para acessar seu perfil.');
+  }
   lojaNav('per');
   try {
     const [x, baseBairros] = await Promise.all([api('/api/store/profile'), loadCityBairrosForRole()]);
@@ -3343,7 +3727,12 @@ function lojaSelectMinQty(id, minQty) { const el = $('#qty-' + id); if (!el) ret
 function setLojaCartQty(id, minQty) { if (!window.lojaCart) window.lojaCart = {}; window.lojaCart[id] = Math.max(1, Math.min(99999, Number(minQty) || 1)); updateCartCount(); openCart() }
 function lojaRender(items) { $('#storeProducts').innerHTML = items.map(p => { const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1; return `<article class="product-card">${productThumbHtml(p, p.marca || 'XV')}<h4>${esc(p.nome)}</h4><div class="muted">${esc(p.descricao || [p.tamanho, p.sabor].filter(Boolean).join(' · ') || p.categoria_nome || 'Produto')}</div>${hasMin ? `<div class="promo-label" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap" onclick="lojaSelectMinQty('${p.id}',${Number(p.quantidade_minima)})" title="Clique para selecionar ${p.quantidade_minima} unidades com preço ${tName}"><span>🏷️ ${tName}: <strong>${money(p.preco_tabela)}</strong> a partir de ${p.quantidade_minima} unidades</span><span style="background:rgba(255,255,255,0.25);padding:2px 7px;border-radius:6px;font-size:11px;font-weight:800;text-decoration:underline">Selecionar ${p.quantidade_minima} un.</span></div>` : (p.preco_tabela != null ? `<div class="promo-label">🏷️ ${tName}: ${money(p.preco_tabela)}</div>` : '')}${p.promocao_preco != null && !(p.preco_tabela != null && Number(p.quantidade_minima) <= 1) ? `<div class="promo-label">PROMOÇÃO</div><div><span class="muted strike">R$ ${Number(p.preco_base).toFixed(2)}</span> <span class="product-price" id="loja_price_${esc(p.id)}">R$ ${Number(p.promocao_preco).toFixed(2)}</span></div>` : `<div class="product-price" id="loja_price_${esc(p.id)}">${money(p.preco_aplicado ?? p.preco_base)}</div>`}${Number(p.esgotado) ? '<div class="quantity-line"><button class="btn" disabled style="width:100%;opacity:.7;cursor:not-allowed">Esgotado</button></div>' : `<div class="quantity-line"><input id="qty-${p.id}" type="number" min="1" max="99999" value="1" class="search quantity-input" style="background:#fff;color:#172033" oninput="updateLojaCardPriceDisplay('${p.id}')"><button class="btn primary" onclick="addToCart('${p.id}')">Adicionar</button></div>`}</article>` }).join('') }
 function addToCart(id) { const p = window.lojaProducts.find(x => x.id === id); const input = $('#qty-' + id); const raw = Number(input?.value || 1); const q = Number.isFinite(raw) ? Math.max(1, Math.min(99999, Math.floor(raw))) : 1; if (!p || Number(p.esgotado)) return; const current = Number(window.lojaCart[id] || 0); const next = Math.min(99999, current + q); const added = next - current; window.lojaCart[id] = next; updateCartCount(); toastStore(added < q ? 'Limite de 99.999 unidades por produto atingido.' : `${added} unidade(s) adicionada(s) ao carrinho`) }
-function updateCartCount() { const n = Object.values(window.lojaCart || {}).reduce((a, x) => a + Number(x), 0); const el = $('#cartCount'); if (el) el.textContent = n }
+function updateCartCount() {
+  const n = Object.values(window.lojaCart || {}).reduce((a, x) => a + Number(x), 0);
+  const el = $('#cartCount');
+  if (el) el.textContent = n;
+  saveVisitorCartToStorage();
+}
 function toastStore(m) { let t = $('#storeToast'); if (!t) { t = document.createElement('div'); t.id = 'storeToast'; t.className = 'toast'; document.body.appendChild(t) } t.textContent = m; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 1800) }
 function storeCapturePaymentState() {
   const payEl = $('#lojaPayment');
@@ -3379,7 +3768,42 @@ function storeOpenProfileFromCart() {
   lojaPerfil();
 }
 
-function storeBuildCartModeDetailsHtml({ mode, profile = null, forecast = null, loading = false } = {}) {
+function storeBuildForecastBannerHtml({ forecast = null, loading = false, visitor = false, selectedBairro = '' } = {}) {
+  const pickupMeta = storeGetPickupMeta();
+  if (visitor && !String(selectedBairro || '').trim()) {
+    return `
+      <div class="store-forecast-banner store-forecast-banner--failopen">
+        <div class="store-forecast-rule">ℹ️ Selecione o seu bairro acima para consultar a previsão real de entrega.</div>
+      </div>
+    `;
+  }
+  if (loading) {
+    return `<div class="store-forecast-banner store-forecast-banner--loading">⏳ Consultando previsão real de entrega para o seu bairro...</div>`;
+  }
+  if (forecast && forecast.covered === true) {
+    return `
+      <div class="store-forecast-banner">
+        <div class="store-forecast-date">📅 <strong>Data prevista:</strong> <span>${esc(forecast.label || '')}</span></div>
+        ${forecast.detalhe ? `<div class="store-forecast-rule">${esc(forecast.detalhe)}</div>` : ''}
+      </div>
+    `;
+  }
+  if (forecast && forecast.covered === false) {
+    return `
+      <div class="store-forecast-banner store-forecast-banner--muted">
+        <div class="store-forecast-date">📅 <strong>Data de entrega a confirmar com nossa equipe</strong></div>
+        ${pickupMeta.enabled ? `<div class="store-forecast-rule">Se preferir, você também pode optar por <button type="button" class="store-inline-link-btn" onclick="storeSetDeliveryMode('RETIRADA')">Retirar na loja física</button>.</div>` : ''}
+      </div>
+    `;
+  }
+  return `
+    <div class="store-forecast-banner store-forecast-banner--failopen">
+      <div class="store-forecast-rule">ℹ️ A data exata de entrega será confirmada automaticamente ao finalizar o pedido.</div>
+    </div>
+  `;
+}
+
+function storeBuildCartModeDetailsHtml({ mode, profile = null, forecast = null, loading = false, visitor = false, bairros = null, selectedBairro = '' } = {}) {
   const pickupMeta = storeGetPickupMeta();
   if (mode === 'RETIRADA' && pickupMeta.enabled) {
     return `
@@ -3398,35 +3822,39 @@ function storeBuildCartModeDetailsHtml({ mode, profile = null, forecast = null, 
     `;
   }
 
+  if (visitor) {
+    const list = Array.isArray(bairros) && bairros.length ? bairros : (window._roleCityBairros || DEFAULT_GV_BAIRROS_ROLE);
+    const cleanBairro = String(selectedBairro || '').trim();
+    const optionsList = (cleanBairro && !list.some(b => String(b).trim().toLowerCase() === cleanBairro.toLowerCase()))
+      ? [cleanBairro, ...list]
+      : list;
+    const forecastHtml = storeBuildForecastBannerHtml({ forecast, loading, visitor: true, selectedBairro: cleanBairro });
+    return `
+      <div class="store-location-box store-visitor-bairro-box">
+        <div class="store-location-header">
+          <strong>📍 Previsão de Entrega por Bairro</strong>
+        </div>
+        <div class="field" style="margin-top:8px">
+          <label for="visitorCartBairroSelect">Bairro (Governador Valadares - MG)</label>
+          <select id="visitorCartBairroSelect" onchange="window.onVisitorCartBairroChange && window.onVisitorCartBairroChange(this.value)">
+            <option value="" ${!cleanBairro ? 'selected' : ''}>Selecione o seu bairro...</option>
+            ${optionsList.map(b => `<option value="${esc(b)}" ${cleanBairro && String(b).trim().toLowerCase() === cleanBairro.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="store-location-line muted" style="font-size:13px;margin-top:6px">
+          Você informará o endereço completo ao entrar ou cadastrar sua conta.
+        </div>
+      </div>
+      <div id="visitorCartForecastSlot">${forecastHtml}</div>
+    `;
+  }
+
   const addrHtml = profile ? `
     <div class="store-location-line"><strong>Endereço:</strong> ${esc(profile.endereco || 'Endereço não cadastrado')}</div>
     <div class="store-location-line"><strong>Bairro:</strong> ${esc(profile.bairro || 'Não informado')} · ${esc(profile.cidade || 'Governador Valadares')} - ${esc(profile.estado || 'MG')}</div>
   ` : `<div class="store-location-line muted">Consultando endereço cadastrado...</div>`;
 
-  let forecastHtml = '';
-  if (loading) {
-    forecastHtml = `<div class="store-forecast-banner store-forecast-banner--loading">⏳ Consultando previsão real de entrega para o seu bairro...</div>`;
-  } else if (forecast && forecast.covered === true) {
-    forecastHtml = `
-      <div class="store-forecast-banner">
-        <div class="store-forecast-date">📅 <strong>Data prevista:</strong> <span>${esc(forecast.label || '')}</span></div>
-        ${forecast.detalhe ? `<div class="store-forecast-rule">${esc(forecast.detalhe)}</div>` : ''}
-      </div>
-    `;
-  } else if (forecast && forecast.covered === false) {
-    forecastHtml = `
-      <div class="store-forecast-banner store-forecast-banner--muted">
-        <div class="store-forecast-date">📅 <strong>Data de entrega a confirmar com nossa equipe</strong></div>
-        ${pickupMeta.enabled ? `<div class="store-forecast-rule">Se preferir, você também pode optar por <button type="button" class="store-inline-link-btn" onclick="storeSetDeliveryMode('RETIRADA')">Retirar na loja física</button>.</div>` : ''}
-      </div>
-    `;
-  } else {
-    forecastHtml = `
-      <div class="store-forecast-banner store-forecast-banner--failopen">
-        <div class="store-forecast-rule">ℹ️ A data exata de entrega será confirmada automaticamente ao finalizar o pedido.</div>
-      </div>
-    `;
-  }
+  const forecastHtml = storeBuildForecastBannerHtml({ forecast, loading, visitor: false });
 
   return `
     <div class="store-location-box">
@@ -3440,6 +3868,33 @@ function storeBuildCartModeDetailsHtml({ mode, profile = null, forecast = null, 
   `;
 }
 
+async function onVisitorCartBairroChange(rawBairro) {
+  const bairro = String(rawBairro || '').trim();
+  setVisitorSelectedBairro(bairro);
+  if (window._storeCartForecastAbort) {
+    window._storeCartForecastAbort.abort();
+    window._storeCartForecastAbort = null;
+  }
+  const slot = $('#visitorCartForecastSlot');
+  if (!bairro) {
+    window._storeCartForecastState = null;
+    if (slot) slot.innerHTML = storeBuildForecastBannerHtml({ visitor: true, selectedBairro: '' });
+    return;
+  }
+  if (slot) slot.innerHTML = storeBuildForecastBannerHtml({ visitor: true, selectedBairro: bairro, loading: true });
+  const ctrl = new AbortController();
+  window._storeCartForecastAbort = ctrl;
+  const forecast = await fetchStoreDeliveryForecast(bairro, { signal: ctrl.signal });
+  if (window._storeCartForecastAbort === ctrl) window._storeCartForecastAbort = null;
+  if (ctrl.signal.aborted) return;
+  window._storeCartForecastState = { bairro, forecast };
+  const liveSlot = $('#visitorCartForecastSlot');
+  if (liveSlot && window._storeDeliveryMode === 'ENTREGA') {
+    liveSlot.innerHTML = storeBuildForecastBannerHtml({ visitor: true, selectedBairro: bairro, forecast, loading: false });
+  }
+}
+window.onVisitorCartBairroChange = onVisitorCartBairroChange;
+
 async function storeRefreshCartDeliveryInfo() {
   if (window._storeCartForecastAbort) {
     window._storeCartForecastAbort.abort();
@@ -3447,6 +3902,39 @@ async function storeRefreshCartDeliveryInfo() {
   }
   const ctrl = new AbortController();
   window._storeCartForecastAbort = ctrl;
+
+  if (isStoreVisitor()) {
+    const bairros = await loadCityBairrosForRole();
+    if (ctrl.signal.aborted) return;
+    const selectedBairro = getVisitorSelectedBairro();
+    const selectEl = $('#visitorCartBairroSelect');
+    if (selectEl) {
+      const optionsList = (selectedBairro && !bairros.some(b => String(b).trim().toLowerCase() === selectedBairro.toLowerCase()))
+        ? [selectedBairro, ...bairros]
+        : bairros;
+      selectEl.innerHTML = `<option value="" ${!selectedBairro ? 'selected' : ''}>Selecione o seu bairro...</option>${optionsList.map(b => `<option value="${esc(b)}" ${selectedBairro && String(b).trim().toLowerCase() === selectedBairro.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}`;
+    }
+    const slot = $('#visitorCartForecastSlot');
+    if (!selectedBairro) {
+      if (slot) slot.innerHTML = storeBuildForecastBannerHtml({ visitor: true, selectedBairro: '' });
+      return;
+    }
+    const cachedMatch = window._storeCartForecastState && window._storeCartForecastState.bairro === selectedBairro
+      ? window._storeCartForecastState.forecast
+      : null;
+    if (slot) {
+      slot.innerHTML = storeBuildForecastBannerHtml({ visitor: true, selectedBairro, forecast: cachedMatch, loading: !cachedMatch });
+    }
+    const forecast = await fetchStoreDeliveryForecast(selectedBairro, { signal: ctrl.signal });
+    if (window._storeCartForecastAbort === ctrl) window._storeCartForecastAbort = null;
+    if (ctrl.signal.aborted) return;
+    window._storeCartForecastState = { bairro: selectedBairro, forecast };
+    const liveSlot = $('#visitorCartForecastSlot');
+    if (liveSlot && window._storeDeliveryMode === 'ENTREGA') {
+      liveSlot.innerHTML = storeBuildForecastBannerHtml({ visitor: true, selectedBairro, forecast, loading: false });
+    }
+    return;
+  }
 
   const profile = await fetchStoreProfile(false);
   if (ctrl.signal.aborted) return;
@@ -3485,6 +3973,7 @@ function storeSetDeliveryMode(nextMode) {
   const pickupMeta = storeGetPickupMeta();
   const targetMode = (nextMode === 'RETIRADA' && pickupMeta.enabled) ? 'RETIRADA' : 'ENTREGA';
   window._storeDeliveryMode = targetMode;
+  window.lojaDeliveryMode = targetMode;
   window._storeCartInlineAlert = '';
   const alertEl = $('#storeCartInlineAlert');
   if (alertEl) alertEl.remove();
@@ -3501,6 +3990,20 @@ function storeSetDeliveryMode(nextMode) {
       window._storeCartForecastAbort = null;
     }
     detailsEl.innerHTML = storeBuildCartModeDetailsHtml({ mode: 'RETIRADA' });
+  } else if (isStoreVisitor()) {
+    const selectedBairro = getVisitorSelectedBairro();
+    const cachedForecast = (selectedBairro && window._storeCartForecastState?.bairro === selectedBairro)
+      ? window._storeCartForecastState.forecast
+      : null;
+    detailsEl.innerHTML = storeBuildCartModeDetailsHtml({
+      mode: 'ENTREGA',
+      visitor: true,
+      bairros: window._roleCityBairros || DEFAULT_GV_BAIRROS_ROLE,
+      selectedBairro,
+      forecast: cachedForecast,
+      loading: Boolean(selectedBairro) && !cachedForecast
+    });
+    storeRefreshCartDeliveryInfo();
   } else {
     const profile = window._storeProfileCache || null;
     const cachedForecast = (profile && window._storeCartForecastState?.bairro === (profile.bairro || ''))
@@ -3539,7 +4042,9 @@ function modalStoreCart(rows, total) {
   if (!pickupMeta.enabled || window._storeDeliveryMode !== 'RETIRADA') {
     window._storeDeliveryMode = 'ENTREGA';
   }
+  window.lojaDeliveryMode = window._storeDeliveryMode;
   const mode = window._storeDeliveryMode;
+  const visitorMode = isStoreVisitor();
   const alertHtml = window._storeCartInlineAlert
     ? `<div id="storeCartInlineAlert" class="store-holiday-alert" role="alert" style="margin-top:10px">${esc(window._storeCartInlineAlert)}</div>`
     : '';
@@ -3550,7 +4055,7 @@ function modalStoreCart(rows, total) {
         <span class="store-mode-icon">🚚</span>
         <span class="store-mode-text">
           <strong>Entrega no meu endereço</strong>
-          <small>Receba no endereço cadastrado</small>
+          <small>${visitorMode ? 'Informe seu bairro para ver a previsão' : 'Receba no endereço cadastrado'}</small>
         </span>
       </button>
       <button type="button" class="store-delivery-mode-card ${mode === 'RETIRADA' ? 'active' : ''}" data-mode="RETIRADA" onclick="storeSetDeliveryMode('RETIRADA')">
@@ -3563,14 +4068,26 @@ function modalStoreCart(rows, total) {
     </div>
   ` : '') : '';
 
-  const initialModeDetails = rows ? storeBuildCartModeDetailsHtml({
-    mode,
-    profile: window._storeProfileCache || null,
-    forecast: (mode === 'ENTREGA' && window._storeProfileCache && window._storeCartForecastState?.bairro === (window._storeProfileCache.bairro || ''))
-      ? window._storeCartForecastState.forecast
-      : null,
-    loading: mode === 'ENTREGA' && !(window._storeProfileCache && window._storeCartForecastState?.bairro === (window._storeProfileCache.bairro || ''))
-  }) : '';
+  const visitorBairro = visitorMode ? getVisitorSelectedBairro() : '';
+  const initialModeDetails = rows ? (visitorMode
+    ? storeBuildCartModeDetailsHtml({
+      mode,
+      visitor: true,
+      bairros: window._roleCityBairros || DEFAULT_GV_BAIRROS_ROLE,
+      selectedBairro: visitorBairro,
+      forecast: (mode === 'ENTREGA' && visitorBairro && window._storeCartForecastState?.bairro === visitorBairro)
+        ? window._storeCartForecastState.forecast
+        : null,
+      loading: mode === 'ENTREGA' && Boolean(visitorBairro) && !(window._storeCartForecastState?.bairro === visitorBairro)
+    })
+    : storeBuildCartModeDetailsHtml({
+      mode,
+      profile: window._storeProfileCache || null,
+      forecast: (mode === 'ENTREGA' && window._storeProfileCache && window._storeCartForecastState?.bairro === (window._storeProfileCache.bairro || ''))
+        ? window._storeCartForecastState.forecast
+        : null,
+      loading: mode === 'ENTREGA' && !(window._storeProfileCache && window._storeCartForecastState?.bairro === (window._storeProfileCache.bairro || ''))
+    })) : '';
 
   d.innerHTML = `<div class="cart-overlay" onclick="if(event.target===this)closeCart()"><aside class="cart-drawer"><div class="panel-title"><h2>Seu carrinho</h2><button type="button" class="btn" aria-label="Fechar carrinho" onclick="closeCart()">×</button></div>${rows || '<div class="empty-state">Seu carrinho está vazio.</div>'}<div class="cart-total"><span>Total</span><strong>${money(total)}</strong></div>${minWarnHtml}${alertHtml}${modeSelectorHtml}${rows ? `<div id="storeCartModeDetails">${initialModeDetails}</div><div class="field" style="margin-top:12px"><label>Forma de pagamento</label><select id="lojaPayment" onchange="window.lojaPaymentUI&&window.lojaPaymentUI()"><option value="" disabled selected>Selecionar</option><option value="DINHEIRO">Dinheiro</option><option value="DEBITO">Cartão de débito</option><option value="CREDITO">Cartão de crédito</option><option value="PIX">PIX</option></select></div><div id="lojaPaymentCard"></div>` : ''}<button class="btn primary" style="width:100%;margin-top:12px;${isBelowMin ? 'opacity:0.8;background:#ea580c;' : ''}" onclick="submitLoja()" ${rows ? '' : 'disabled'}>Finalizar pedido</button></aside></div>`;
 
@@ -3619,6 +4136,27 @@ async function submitLoja() {
   const pickupMeta = storeGetPickupMeta();
   const mode = (window._storeDeliveryMode === 'RETIRADA' && pickupMeta.enabled) ? 'RETIRADA' : 'ENTREGA';
   window._storeDeliveryMode = mode;
+  window.lojaDeliveryMode = mode;
+
+  if (isStoreVisitor()) {
+    saveVisitorCartToStorage();
+    const selectedVisitorBairro = String($('#visitorCartBairroSelect')?.value || getVisitorSelectedBairro() || '').trim();
+    if (selectedVisitorBairro) setVisitorSelectedBairro(selectedVisitorBairro);
+    const cardModality = $('#lojaCreditMode')?.value || payState.creditMode || 'A_VISTA';
+    const installments = $('#lojaInstallments')?.value || payState.installments || '2';
+    const trocoFor = $('#lojaTrocoFor')?.value || payState.trocoFor || null;
+    window._storePendingIntent = {
+      type: 'checkout',
+      deliveryMode: mode,
+      bairro: selectedVisitorBairro,
+      paymentMethod: forma,
+      cardModality,
+      installments,
+      trocoFor
+    };
+    closeCart();
+    return openStoreAuthScreen('register', 'Crie sua conta ou faça login para concluir seu pedido.');
+  }
 
   let perfilCliente = null;
   let forecast = null;
@@ -3633,6 +4171,7 @@ async function submitLoja() {
   }
 
   const bairroCliente = perfilCliente?.bairro || '';
+  const postAuthNoticeHtml = window._storePostAuthCartNoticeHtml || '';
 
   document.querySelector('#confirmDeliveryForecastModal')?.remove();
   const dlg = document.createElement('div');
@@ -3644,6 +4183,7 @@ async function submitLoja() {
       <div class="panel" style="max-width:480px;width:100%;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,0.18);border:1px solid #e2e8f0;background:#ffffff;color:#0f172a">
         <div style="font-size:36px;margin-bottom:8px;text-align:center">🏪📅</div>
         <h3 style="margin:0 0 8px;font-size:20px;text-align:center;color:#061a4f;font-weight:800">Confirmar Retirada na Loja Física</h3>
+        ${postAuthNoticeHtml}
         <div class="store-pickup-card" style="margin:14px 0">
           <div class="store-pickup-title">🏪 Reserva no Balcão da Loja</div>
           <div class="store-pickup-row">
@@ -3690,6 +4230,7 @@ async function submitLoja() {
       <div class="panel" style="max-width:480px;width:100%;border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,0.18);border:1px solid #e2e8f0;background:#ffffff;color:#0f172a">
         <div style="font-size:36px;margin-bottom:8px;text-align:center">🚚📅</div>
         <h3 style="margin:0 0 8px;font-size:20px;text-align:center;color:#061a4f;font-weight:800">Conferência e Previsão de Entrega</h3>
+        ${postAuthNoticeHtml}
         <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px;margin:14px 0;border-left:4px solid #f97316">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
             <div style="font-size:15px;color:#061a4f;font-weight:700">Endereço de Entrega:</div>
@@ -3744,6 +4285,7 @@ async function submitLoja() {
 
       window.lojaCart = {};
       window._storePaymentState = { forma: '', creditMode: 'A_VISTA', installments: '2' };
+      window._storePostAuthCartNoticeHtml = '';
       dlg.remove();
       closeCart();
       updateCartCount();
