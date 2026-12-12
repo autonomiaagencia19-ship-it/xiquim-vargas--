@@ -226,10 +226,85 @@ function formatOrderPhone(order) {
   return clean || 'Não informado';
 }
 
+function resolveOrderOriginMeta(order) {
+  const origemCode = String(order?.origem || 'BALCAO').trim().toUpperCase();
+  const originLabels = {
+    VENDEDOR: 'Vendedor Externo',
+    BALCAO: 'Frente de Loja / Caixa',
+    WEB: 'Loja Online'
+  };
+  const origemLabel = originLabels[origemCode] || String(order?.origem_label || '').trim() || origemCode || '-';
+
+  let operadorNome = String(order?.operador_nome || '').trim();
+  let operadorRole = String(order?.operador_role || '').trim().toLowerCase();
+  if ((!operadorNome || !operadorRole) && order?.operador_id) {
+    try {
+      const op = one('SELECT nome, role FROM usuarios WHERE id=?', [order.operador_id]);
+      if (op) {
+        if (!operadorNome && op.nome) operadorNome = String(op.nome).trim();
+        if (!operadorRole && op.role) operadorRole = String(op.role).trim().toLowerCase();
+      }
+    } catch { }
+  }
+
+  let actorLabel = 'Operador';
+  let actorName = '';
+
+  if (origemCode === 'VENDEDOR') {
+    actorLabel = 'Vendedor';
+    actorName = String(order?.vendedor_nome || '').trim();
+    if (!actorName) {
+      if (operadorRole === 'seller' && operadorNome) {
+        actorName = operadorNome;
+      } else {
+        let clientSellerName = String(order?.cliente_vendedor_nome || '').trim();
+        if (!clientSellerName && order?.cliente_id) {
+          try {
+            const row = one(
+              'SELECT u.nome FROM clientes c LEFT JOIN usuarios u ON u.id=c.vendedor_id WHERE c.id=?',
+              [order.cliente_id]
+            );
+            if (row?.nome) clientSellerName = String(row.nome).trim();
+          } catch { }
+        }
+        actorName = clientSellerName || operadorNome;
+      }
+    }
+  } else if (origemCode === 'WEB') {
+    actorLabel = 'Usuário';
+    actorName = String(order?.web_usuario_nome || '').trim();
+    if (!actorName) {
+      if (operadorRole === 'web_client' && operadorNome) {
+        actorName = operadorNome;
+      } else if (order?.cliente_id) {
+        try {
+          const row = one(
+            'SELECT u.nome FROM usuario_clientes uc JOIN usuarios u ON u.id=uc.usuario_id WHERE uc.cliente_id=?',
+            [order.cliente_id]
+          );
+          if (row?.nome) actorName = String(row.nome).trim();
+        } catch { }
+      }
+      if (!actorName) actorName = operadorNome;
+    }
+  } else {
+    actorLabel = 'Operador';
+    actorName = operadorNome;
+  }
+
+  return {
+    origemCode,
+    origemLabel,
+    actorLabel,
+    actorName: actorName || 'Não informado'
+  };
+}
+
 function makeThermalOrderPdf(order, items, file) {
   const storeMeta = resolveThermalStoreMeta(order);
   const phone = formatOrderPhone(order);
   const endLine = resolveThermalAddressLine(order);
+  const originMeta = resolveOrderOriginMeta(order);
   const canal = String(order?.origem || 'BALCAO').toUpperCase();
   const modalidade = String(order?.modalidade_entrega || (canal === 'BALCAO' ? 'RETIRADA' : 'ENTREGA')).toUpperCase();
   const pedidoNum = String(order?.numero || order?.id || '-').trim();
@@ -242,6 +317,8 @@ function makeThermalOrderPdf(order, items, file) {
     ...wrapThermalText(`PEDIDO: #${pedidoNum}`).map(text => ({ text, bold: true })),
     ...wrapThermalText(`DATA: ${formatBrasiliaDateTime(order?.created_at)}`),
     ...wrapThermalText(`CANAL: ${canal} | ${modalidade}`),
+    ...wrapThermalText(`ORIGEM: ${originMeta.origemLabel}`),
+    ...wrapThermalText(`${originMeta.actorLabel.toUpperCase()}: ${originMeta.actorName}`),
     ...wrapThermalText(`CLIENTE: ${order?.cliente_nome || 'Cliente Balcao'}`),
     ...wrapThermalText(`TELEFONE: ${phone}`),
     ...(endLine ? wrapThermalText(`END: ${endLine}`) : []),
@@ -288,13 +365,16 @@ function makeThermalOrderPdf(order, items, file) {
   buildThermalPdf(lines, file);
 }
 
-export function makeOrderPdf(order, items, file) {
-  if (order.origem === 'BALCAO') return makeThermalOrderPdf(order, items, file);
+function buildA4OrderLines(order, items) {
   const sep = '-'.repeat(94);
+  const originMeta = resolveOrderOriginMeta(order);
   const lines = [
     'XIQUIM VARGAS - DISTRIBUIDORA DE BEBIDAS',
     '',
+    ...(order?.numero ? [`Pedido: #${order.numero}`] : []),
     `Emissão: ${formatBrasiliaDateTime(order.created_at)}`,
+    `Origem: ${originMeta.origemLabel}`,
+    `${originMeta.actorLabel}: ${originMeta.actorName}`,
     `Cliente: ${order.cliente_nome}`,
     `Telefone: ${formatOrderPhone(order)}`,
     `Endereço: ${formatOrderAddress(order)}`,
@@ -342,7 +422,12 @@ export function makeOrderPdf(order, items, file) {
     '',
     'Esse documento não possui valor fiscal'
   );
-  buildPdf(paginate(lines.filter(l => l !== null && l !== undefined), 54, 94), file, { fontSize: 9.5, lineHeight: 14, leftMargin: 28, topMargin: 810 });
+  return lines.filter(l => l !== null && l !== undefined);
+}
+
+export function makeOrderPdf(order, items, file) {
+  if (order.origem === 'BALCAO') return makeThermalOrderPdf(order, items, file);
+  buildPdf(paginate(buildA4OrderLines(order, items), 54, 94), file, { fontSize: 9.5, lineHeight: 14, leftMargin: 28, topMargin: 810 });
 }
 
 function formatBrlCell(val, width = 11) {
@@ -543,61 +628,8 @@ export function makeLoadingListPdf(data, file) {
 }
 export function makeBulkOrderPdf(ordersData, file) {
   const allPages = [];
-  const sep = '-'.repeat(94);
   for (const { order, items } of ordersData) {
-    const lines = [
-      'XIQUIM VARGAS - DISTRIBUIDORA DE BEBIDAS',
-      '',
-      `Emissão: ${formatBrasiliaDateTime(order.created_at)}`,
-      `Cliente: ${order.cliente_nome}`,
-      `Telefone: ${formatOrderPhone(order)}`,
-      `Endereço: ${formatOrderAddress(order)}`,
-      '',
-      'ITENS',
-      `QTD/UN  ${'DESCRIÇÃO'.padEnd(55, ' ')}${'UNITÁRIO'.padStart(15, ' ')}${'SUBTOTAL'.padStart(16, ' ')}`,
-      sep
-    ];
-    for (const x of items) {
-      let unit = x.unidade;
-      if (!unit && x.produto_id) {
-        try {
-          const prod = one('SELECT unidade FROM produtos WHERE id=?', [x.produto_id]);
-          if (prod?.unidade) unit = prod.unidade;
-        } catch { }
-      }
-      const unitTag = formatUnitTag(unit);
-      const qStr = (String(x.quantidade).padStart(3) + ' ' + unitTag).padEnd(7, ' ') + ' ';
-      const descLines = wrap(String(x.produto_nome || '').trim(), 55);
-      const firstDesc = (descLines[0] || '').padEnd(55, ' ');
-      lines.push(`${qStr}${firstDesc}${`R$ ${Number(x.preco_unitario_aplicado).toFixed(2)}`.padStart(15)}${`R$ ${Number(x.subtotal).toFixed(2)}`.padStart(16)}`);
-      for (let i = 1; i < descLines.length; i++) {
-        lines.push(`        ${descLines[i]}`);
-      }
-    }
-    lines.push(
-      '',
-      sep,
-      `SUBTOTAL: R$ ${Number(order.subtotal_bruto ?? order.total).toFixed(2)}`,
-      `DESCONTO ${order.desconto_tipo === 'PERCENTUAL' ? `(${Number(order.desconto_valor || 0).toFixed(2)}%)` : '(R$)'}: R$ ${Number(order.desconto_tipo === 'PERCENTUAL' ? (Number(order.subtotal_bruto || 0) * Number(order.desconto_valor || 0) / 100) : (order.desconto_valor || 0)).toFixed(2)}`,
-      `TOTAL DO PEDIDO: R$ ${Number(order.total).toFixed(2)}`,
-      '',
-      ...wrap(`Observações: ${order.observacoes || '-'}`, 94),
-      '',
-      `Forma de pagamento: ${order.forma_pagamento || '-'}`,
-      `Pagamento: ${order.pagamento_status === 'RECEBIDO' ? 'Recebido' : 'Não recebido'}`
-    );
-    if (order.forma_pagamento === 'DINHEIRO' && order.valor_recebido) {
-      lines.push(`Valor recebido: R$ ${Number(order.valor_recebido).toFixed(2)}`);
-      lines.push(`Troco: R$ ${Number(order.troco || 0).toFixed(2)}`);
-    } else if (order.forma_pagamento === 'CREDITO') {
-      lines.push(`Crédito: ${order.cartao_modalidade === 'PARCELADO' ? `${order.parcelas || 1}x` : 'À vista'}`);
-    }
-    lines.push(
-      '',
-      'Esse documento não possui valor fiscal'
-    );
-
-    const pages = paginate(lines.filter(l => l !== null && l !== undefined), 54, 94);
+    const pages = paginate(buildA4OrderLines(order, items), 54, 94);
     allPages.push(...pages);
   }
   buildPdf(allPages, file, { fontSize: 9.5, lineHeight: 14, leftMargin: 28, topMargin: 810 });
