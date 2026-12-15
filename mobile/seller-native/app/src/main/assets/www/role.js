@@ -126,6 +126,7 @@ async function syncOfflineQueue() {
   _isSyncingQueue = true;
   let synced = 0;
   let hadError = false;
+  let hadClientError = false;
   let aborted = false;
   try {
     let pass = 0;
@@ -189,6 +190,7 @@ async function syncOfflineQueue() {
             attempts: Number(item.attempts || 0) + 1
           });
           hadError = true;
+          if (item.path === '/api/clients') hadClientError = true;
           continue;
         }
 
@@ -233,10 +235,19 @@ async function syncOfflineQueue() {
       roleRealtimeRefresh('orders_changed');
       roleRealtimeRefresh('stock_changed');
     }
-  } else if (hadError) {
+  }
+  if (hadError) {
     const hdr = document.querySelector('.mobile-header strong, .mobile-header h1')?.textContent;
     if (hdr === 'Meus pedidos' && !document.querySelector('#sellerOrderEditForm') && typeof sellerOrders === 'function') {
       sellerOrders();
+    }
+    if (hadClientError && document.querySelector('#sellerClientsContent')) {
+      if (typeof loadSellerOfflineClientErrors === 'function') {
+        await loadSellerOfflineClientErrors().catch(() => { });
+      }
+      if (typeof renderSellerClientsUI === 'function') {
+        renderSellerClientsUI();
+      }
     }
   }
 }
@@ -838,7 +849,7 @@ async function storeRegister() {
     ? [preselectedBairro, ...baseBairros]
     : baseBairros;
   const hasPreselected = Boolean(preselectedBairro && bairros.some(b => String(b).trim().toLowerCase() === preselectedBairro.toLowerCase()));
-  box.innerHTML = `<form id="storeRegisterForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">Nome</label><input name="nome" required></div><div class="field"><label style="color:#ffffff">E-mail</label><input name="email" type="email" autocomplete="email" required></div><div class="field"><label style="color:#ffffff">Telefone</label><input name="telefone" type="tel" autocomplete="tel" maxlength="40" required></div><div class="field"><label style="color:#ffffff">Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" required></div><div class="field"><label style="color:#ffffff">Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!hasPreselected ? 'selected' : ''}>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${preselectedBairro && String(b).trim().toLowerCase() === preselectedBairro.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select><div id="storeRegisterBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label style="color:#ffffff">Cidade / UF</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select><input type="hidden" name="estado" value="MG"></div><div class="field"><label style="color:#ffffff">Criar senha</label><div style="display:flex;gap:6px"><input id="regPassword" name="password" type="password" minlength="8" required style="flex:1"><button type="button" class="btn" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=$('#regPassword');x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" type="submit" style="width:100%">Criar cadastro</button></form>`;
+  box.innerHTML = `<form id="storeRegisterForm" class="form" style="margin-top:18px"><div class="field"><label style="color:#ffffff">Nome</label><input name="nome" required></div><div class="field"><label style="color:#ffffff">E-mail</label><input name="email" type="email" autocomplete="email" required></div><div class="field"><label style="color:#ffffff">Telefone</label><input name="telefone" type="tel" autocomplete="tel" maxlength="40" required></div><div class="field"><label style="color:#ffffff">Endereço (Rua, número e complemento)</label><input name="endereco" autocomplete="street-address" maxlength="240" placeholder="Rua, número e complemento (ex.: casa A, apto 2)" required></div><div class="field"><label style="color:#ffffff">Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!hasPreselected ? 'selected' : ''}>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${preselectedBairro && String(b).trim().toLowerCase() === preselectedBairro.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select><div id="storeRegisterBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label style="color:#ffffff">Cidade / UF</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select><input type="hidden" name="estado" value="MG"></div><div class="field"><label style="color:#ffffff">Criar senha</label><div style="display:flex;gap:6px"><input id="regPassword" name="password" type="password" minlength="8" required style="flex:1"><button type="button" class="btn" style="color:#ffffff;background:#162438;border:1px solid #2e4362" onclick="const x=$('#regPassword');x.type=x.type==='password'?'text':'password'">👁</button></div></div><button class="btn primary" type="submit" style="width:100%">Criar cadastro</button></form>`;
   bindStoreBairroPreview($('#storeRegisterForm select[name="bairro"]'), $('#storeRegisterBairroPreview'), { immediate: hasPreselected });
   $('#storeRegisterForm').onsubmit = async e => {
     e.preventDefault();
@@ -1353,6 +1364,7 @@ async function seller(tab = null) {
     </div>
   `;
   document.body.innerHTML = body;
+  await loadSellerOfflineClientErrors().catch(() => []);
   renderSellerClientsUI();
   offlineGet('kv', 'sellerOfflineBundle').then(b => { if (b) updateSellerOfflineBadge(b); }).catch(() => { });
   if (navigator.onLine) {
@@ -1369,6 +1381,68 @@ async function seller(tab = null) {
   }
 }
 
+async function loadSellerOfflineClientErrors() {
+  try {
+    const rows = await offlineQueueGetAll();
+    const errs = (rows || []).filter(q => q && q.path === '/api/clients' && q.sync_status === 'ERROR');
+    window._sellerOfflineClientErrors = errs;
+    return errs;
+  } catch (_) {
+    window._sellerOfflineClientErrors = [];
+    return [];
+  }
+}
+
+function renderSellerOfflineClientErrorsHtml(errors) {
+  const list = Array.isArray(errors) ? errors : [];
+  if (!list.length) return '';
+  return list.map(item => {
+    let payload = {};
+    try { payload = JSON.parse(item.body || '{}'); } catch (_) { }
+    const nome = payload.nome_fantasia || payload.razao_social || 'Cliente sem nome';
+    const localidade = [payload.endereco, payload.bairro].filter(Boolean).join(' · ') || 'Endereço não informado';
+    const motivo = item.sync_error || 'Erro ao sincronizar cadastro de cliente.';
+    return `
+      <div class="mobile-card" data-offline-client-error="${esc(item.id)}" style="border-left:4px solid #dc2626;background:#fef2f2;margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+          <div style="flex:1;min-width:220px;">
+            <div style="font-weight:800;color:#991b1b;font-size:13px;margin-bottom:4px;">⚠️ Cadastro de cliente rejeitado na sincronização</div>
+            <div style="font-size:13px;font-weight:700;color:#1e293b;">${esc(nome)}</div>
+            <div style="font-size:12px;color:#475569;margin-top:2px;">${esc(localidade)}</div>
+            <div style="font-size:12px;color:#b91c1c;margin-top:6px;"><strong>Motivo:</strong> ${esc(motivo)}</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn primary" style="font-size:12px;padding:6px 10px;" onclick="fixOfflineClientError('${esc(item.id)}')">✏️ Corrigir dados</button>
+            <button type="button" class="btn danger" style="font-size:12px;padding:6px 10px;" onclick="discardOfflineClientError('${esc(item.id)}')">🗑️ Descartar</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function fixOfflineClientError(queueId) {
+  let item = null;
+  try { item = await offlineQueueGet(queueId); } catch (_) { }
+  if (!item) item = (window._sellerOfflineClientErrors || []).find(x => x.id === queueId) || null;
+  let prefill = {};
+  if (item?.body) {
+    try { prefill = JSON.parse(item.body || '{}'); } catch (_) { }
+  }
+  return sellerNewClient({ prefill, replaceQueueId: queueId });
+}
+
+async function discardOfflineClientError(queueId) {
+  try { await offlineQueueDelete(queueId); } catch (_) { }
+  window._sellerOfflineClientErrors = (window._sellerOfflineClientErrors || []).filter(x => x.id !== queueId);
+  if (typeof renderSellerClientsUI === 'function') renderSellerClientsUI();
+  toastRole('Cadastro rejeitado removido da fila offline.');
+}
+
+window.loadSellerOfflineClientErrors = loadSellerOfflineClientErrors;
+window.fixOfflineClientError = fixOfflineClientError;
+window.discardOfflineClientError = discardOfflineClientError;
+
 function renderSellerClientsUI() {
   const tab = window.sellerCurrentTab || 'list';
   const sq = normSearch($('#sellerClientSearch')?.value).trim();
@@ -1380,6 +1454,19 @@ function renderSellerClientsUI() {
 
   const content = $('#sellerClientsContent');
   if (!content) return;
+  const offlineClientErrorsHtml = `<div id="sellerOfflineClientErrors">${renderSellerOfflineClientErrorsHtml(window._sellerOfflineClientErrors || [])}</div>`;
+  if (typeof offlineQueueGetAll === 'function' && typeof indexedDB !== 'undefined') {
+    offlineQueueGetAll().then(rows => {
+      const errs = (rows || []).filter(q => q && q.path === '/api/clients' && q.sync_status === 'ERROR');
+      const prevKey = (window._sellerOfflineClientErrors || []).map(x => `${x.id}:${x.sync_error}`).join('|');
+      const nextKey = errs.map(x => `${x.id}:${x.sync_error}`).join('|');
+      if (prevKey !== nextKey) {
+        window._sellerOfflineClientErrors = errs;
+        const host = $('#sellerOfflineClientErrors');
+        if (host) host.innerHTML = renderSellerOfflineClientErrorsHtml(errs);
+      }
+    }).catch(() => { });
+  }
 
   if (tab === 'crm') {
     const crm = window.sellerCrmData || { summary: {}, items: [] };
@@ -1416,7 +1503,7 @@ function renderSellerClientsUI() {
     const countEl = $('#sellerClientCount');
     if (countEl) countEl.textContent = `${filtered.length} de ${crm.items?.length || window.sellerClients.length} clientes filtrados`;
 
-    content.innerHTML = `
+    content.innerHTML = offlineClientErrorsHtml + `
       <div class="grid" style="margin-bottom:16px;">
         <div class="mobile-card kpi" style="border-top:4px solid #021D60;">
           <div style="font-size:13px;color:#8193a9;margin-bottom:4px;">👥 Carteira de Clientes</div>
@@ -1560,7 +1647,7 @@ function renderSellerClientsUI() {
     const countEl = $('#sellerClientCount');
     if (countEl) countEl.textContent = `${filtered.length} de ${window.sellerClients.length} clientes na carteira`;
 
-    content.innerHTML = `
+    content.innerHTML = offlineClientErrorsHtml + `
       <div id="sellerClientList">
         ${filtered.map(x => `
           <article class="mobile-card client-card" data-client-id="${esc(x.id)}">
@@ -2195,7 +2282,38 @@ function addSellerOrderItem(id, qtyToAdd = 1) {
 // Miniatura padronizada usada pelo Vendedor Externo e pela Loja Online (object-fit: contain, nunca corta a imagem).
 function productThumbHtml(p, label) { return `<div class="product-thumb">${p.foto_url ? `<img src="${esc(p.foto_url)}" alt="${esc(p.nome)}" loading="lazy" onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="product-image-fallback" style="display:none"></span>` : `<span class="product-image-fallback" style="display:grid"></span>`}</div>` }
 
-async function sellerNewClient() { const bairros = await loadCityBairrosForRole(); document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Adicionar cliente', `${esc(me.nome)} · Vendedor externo`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Voltar para clientes</button></div><form id="sellerClientForm" class="mobile-card form" style="margin-top:15px"><div class="field"><label>Nome fantasia</label><input name="nome_fantasia" required></div><div class="field"><label>Razão social (opcional)</label><input name="razao_social"></div><div class="field"><label>CNPJ/CPF</label><input name="cnpj_cpf"></div><div class="field"><label>Email</label><input name="email" type="email"></div><div class="field"><label>Telefone</label><input name="telefone"></div><div class="field"><label>Endereço</label><input name="endereco" required></div><div class="field"><label>Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled selected>Selecione o bairro...</option>${bairros.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}</select></div><div class="field"><label>Cidade</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select></div><div class="field"><label>Estado (UF)</label><select name="estado" required><option value="MG" selected>MG</option></select></div><div class="actions"><button class="btn" type="button" onclick="seller()">Cancelar</button><button class="btn primary">Salvar cliente</button></div></form></div></div>`; $('#sellerClientForm').onsubmit = async e => { e.preventDefault(); try { const x = await api('/api/clients', { method: 'POST', headers: { 'Idempotency-Key': 'CLIENT-' + crypto.randomUUID() }, body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget))) }); if (x.offline) { alert('Cliente salvo no aparelho e será enviado quando a rede voltar.'); return seller() } alert('Cliente cadastrado.'); seller() } catch (err) { alert(err.message) } } }
+async function sellerNewClient(opts = {}) {
+  const { prefill = null, replaceQueueId = null } = opts || {};
+  const baseBairros = await loadCityBairrosForRole();
+  const preBairro = String(prefill?.bairro || '').trim();
+  const bairros = preBairro && !baseBairros.some(b => String(b).trim().toLowerCase() === preBairro.toLowerCase())
+    ? [preBairro, ...baseBairros]
+    : baseBairros;
+  document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader(replaceQueueId ? 'Corrigir cliente' : 'Adicionar cliente', `${esc(me.nome)} · Vendedor externo`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Voltar para clientes</button></div><form id="sellerClientForm" class="mobile-card form" style="margin-top:15px"><div class="field"><label>Nome fantasia</label><input name="nome_fantasia" value="${esc(prefill?.nome_fantasia || '')}" required></div><div class="field"><label>Razão social (opcional)</label><input name="razao_social" value="${esc(prefill?.razao_social || '')}"></div><div class="field"><label>CNPJ/CPF</label><input name="cnpj_cpf" value="${esc(prefill?.cnpj_cpf || '')}"></div><div class="field"><label>Email</label><input name="email" type="email" value="${esc(prefill?.email || '')}"></div><div class="field"><label>Telefone</label><input name="telefone" value="${esc(prefill?.telefone || '')}"></div><div class="field"><label>Endereço (Rua, número e complemento)</label><input name="endereco" placeholder="Rua, número e complemento (ex.: casa A, apto 2)" value="${esc(prefill?.endereco || '')}" required></div><div class="field"><label>Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!preBairro ? 'selected' : ''}>Selecione o bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${preBairro && String(b).trim().toLowerCase() === preBairro.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div><div class="field"><label>Cidade</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select></div><div class="field"><label>Estado (UF)</label><select name="estado" required><option value="MG" selected>MG</option></select></div><div class="actions"><button class="btn" type="button" onclick="seller()">Cancelar</button><button class="btn primary">Salvar cliente</button></div></form></div></div>`;
+  $('#sellerClientForm').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const x = await api('/api/clients', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': 'CLIENT-' + crypto.randomUUID() },
+        body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget)))
+      });
+      if (replaceQueueId) {
+        await offlineQueueDelete(replaceQueueId).catch(() => { });
+        window._sellerOfflineClientErrors = (window._sellerOfflineClientErrors || []).filter(item => item.id !== replaceQueueId);
+      }
+      if (x.offline) {
+        alert('Cliente salvo no aparelho e será enviado quando a rede voltar.');
+        return seller();
+      }
+      alert('Cliente cadastrado.');
+      seller();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+}
+window.sellerNewClient = sellerNewClient;
 async function sellerDeleteClient(id, nome) {
   if (!id || id === 'CLIENTE-BALCAO') {
     return alert('O cliente balcão padrão não pode ser excluído.');
@@ -2265,8 +2383,8 @@ async function sellerEditClient(id) {
           </div>
         </div>
         <div class="field">
-          <label>Endereço completo (Rua, Número)</label>
-          <input name="endereco" value="${esc(client.endereco || '')}" required maxlength="240" placeholder="Rua e número...">
+          <label>Endereço completo (Rua, número e complemento)</label>
+          <input name="endereco" value="${esc(client.endereco || '')}" required maxlength="240" placeholder="Rua, número e complemento (ex.: casa A, apto 2)">
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <div class="field">
@@ -4101,7 +4219,7 @@ async function lojaPerfil() {
     const p = x.item;
     window._storeProfileCache = p;
     const bairros = p.bairro && !baseBairros.some(b => b.toLowerCase() === String(p.bairro).trim().toLowerCase()) ? [String(p.bairro).trim(), ...baseBairros] : baseBairros;
-    $('#storeMain').innerHTML = `<section class="store-main"><div class="mobile-card"><h2>Meu perfil</h2><p class="muted">${esc(p.email)}</p><form id="storeProfileForm" class="form" style="margin-top:14px"><div class="field"><label>Nome</label><input value="${esc(p.nome)}" disabled></div><div class="field"><label>Telefone</label><input name="telefone" type="tel" maxlength="40" value="${esc(p.telefone || p.cliente_telefone || '')}" required></div><div class="field" style="grid-column:1/-1"><label>Endereço</label><input name="endereco" autocomplete="street-address" maxlength="240" value="${esc(p.endereco || '')}" required></div><div class="field"><label>Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!p.bairro ? 'selected' : ''}>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${String(p.bairro || '').trim().toLowerCase() === b.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select><div id="storeProfileBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label>Cidade</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select></div><div class="field"><label>Estado (UF)</label><select name="estado" required><option value="MG" selected>MG</option></select></div><div class="actions" style="grid-column:1/-1"><button class="btn primary">Salvar perfil</button></div></form></div></section>`;
+    $('#storeMain').innerHTML = `<section class="store-main"><div class="mobile-card"><h2>Meu perfil</h2><p class="muted">${esc(p.email)}</p><form id="storeProfileForm" class="form" style="margin-top:14px"><div class="field"><label>Nome</label><input value="${esc(p.nome)}" disabled></div><div class="field"><label>Telefone</label><input name="telefone" type="tel" maxlength="40" value="${esc(p.telefone || p.cliente_telefone || '')}" required></div><div class="field" style="grid-column:1/-1"><label>Endereço (Rua, número e complemento)</label><input name="endereco" autocomplete="street-address" maxlength="240" placeholder="Rua, número e complemento (ex.: casa A, apto 2)" value="${esc(p.endereco || '')}" required></div><div class="field"><label>Bairro (Governador Valadares - MG)</label><select name="bairro" required><option value="" disabled ${!p.bairro ? 'selected' : ''}>Selecione o seu bairro...</option>${bairros.map(b => `<option value="${esc(b)}" ${String(p.bairro || '').trim().toLowerCase() === b.toLowerCase() ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select><div id="storeProfileBairroPreview" class="store-bairro-preview" hidden></div></div><div class="field"><label>Cidade</label><select name="cidade" required><option value="Governador Valadares" selected>Governador Valadares - MG</option></select></div><div class="field"><label>Estado (UF)</label><select name="estado" required><option value="MG" selected>MG</option></select></div><div class="actions" style="grid-column:1/-1"><button class="btn primary">Salvar perfil</button></div></form></div></section>`;
     bindStoreBairroPreview($('#storeProfileForm select[name="bairro"]'), $('#storeProfileBairroPreview'), { immediate: Boolean(p.bairro) });
     $('#storeProfileForm').onsubmit = async e => {
       e.preventDefault();
