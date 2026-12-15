@@ -1330,7 +1330,7 @@ async function seller(tab = null) {
         </div>
 
         <div class="form" style="display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:10px;">
-          <input id="sellerClientSearch" class="search" value="${esc(savedSearch)}" placeholder="Buscar por cliente, documento, telefone, bairro..." oninput="window._sellerSavedSearch=this.value;renderSellerClientsUI()">
+          <input id="sellerClientSearch" class="search" value="${esc(savedSearch)}" placeholder="Buscar por cliente, endereço, bairro, telefone..." oninput="window._sellerSavedSearch=this.value;renderSellerClientsUI()">
           <div style="display:flex;gap:8px;">
             <select id="sellerClientBairro" class="search" style="flex:1;background:#fff;color:#172033;padding:8px;height:40px;border-radius:8px;border:1px solid #dbe3ec" onchange="onSellerManualBairroChange(this.value)">
               <option value="" ${savedBairro === '' ? 'selected' : ''}>Todos os bairros</option>
@@ -1406,6 +1406,7 @@ function renderSellerClientsUI() {
         normSearch(x.nome_fantasia).includes(sq) ||
         normSearch(x.cnpj_cpf).includes(sq) ||
         normSearch(x.telefone).includes(sq) ||
+        normSearch(x.endereco).includes(sq) ||
         normSearch(x.bairro).includes(sq) ||
         normSearch(x.cidade).includes(sq)
       );
@@ -1502,6 +1503,7 @@ function renderSellerClientsUI() {
                     <div style="font-size:11px;color:#64748b;margin-top:3px;">
                       ${esc(x.bairro || x.cidade || 'Sem bairro')}${x.telefone ? ' · ' + esc(x.telefone) : ''}
                     </div>
+                    ${x.endereco ? `<div style="font-size:11px;color:#64748b;margin-top:2px;">${esc(x.endereco)}</div>` : ''}
                   </td>
                   <td><span class="crm-badge-rfm ${rfmClass}">${rfmLabel}</span></td>
                   <td>${recBadge}</td>
@@ -1534,7 +1536,7 @@ function renderSellerClientsUI() {
     const now = Date.now();
     const msInDay = 86400000;
     const filtered = (window.sellerClients || []).filter(c => {
-      if (sq && !normSearch(c.razao_social).includes(sq) && !normSearch(c.nome_fantasia).includes(sq) && !normSearch(c.cnpj_cpf).includes(sq) && !normSearch(c.telefone).includes(sq) && !normSearch(c.bairro).includes(sq)) return false;
+      if (sq && !normSearch(c.razao_social).includes(sq) && !normSearch(c.nome_fantasia).includes(sq) && !normSearch(c.cnpj_cpf).includes(sq) && !normSearch(c.telefone).includes(sq) && !normSearch(c.endereco).includes(sq) && !normSearch(c.bairro).includes(sq)) return false;
       if (routeBairroSet) {
         if (!routeBairroSet.has(normSearch(c.bairro).trim())) return false;
       } else if (bairro && c.bairro !== bairro) {
@@ -1565,8 +1567,8 @@ function renderSellerClientsUI() {
             <div class="client-icon">🛒</div>
             <div>
               <h3>${esc(x.razao_social || x.nome_fantasia)}</h3>
-              <div class="muted">${esc(x.bairro || x.cidade || x.endereco || 'Endereço não informado')}</div>
-              ${x.cnpj_cpf ? `<div class="muted" style="font-size:11px;">Doc: ${esc(x.cnpj_cpf)}${x.telefone ? ' · Tel: ' + esc(x.telefone) : ''}</div>` : ''}
+              <div class="muted">${esc(x.bairro || x.cidade || 'Bairro não informado')}</div>
+              <div class="muted" style="font-size:11px;">${esc(x.endereco || 'Endereço não informado')}${x.telefone ? ' · Tel: ' + esc(x.telefone) : ''}</div>
               ${x.ultima_compra ? `<div class="muted" style="font-size:11px;margin-top:4px;color:#a26a0c;font-weight:700">Última compra: ${new Date(x.ultima_compra.includes('T') ? x.ultima_compra : (x.ultima_compra.replace(' ', 'T') + 'Z')).toLocaleDateString('pt-BR')}</div>` : `<div class="muted" style="font-size:11px;margin-top:4px;font-weight:700">Nunca comprou</div>`}
             </div>
             <div class="client-actions" style="flex-wrap:wrap;gap:6px;">
@@ -2343,6 +2345,7 @@ async function sellerEditClient(id) {
               razao_social: updated.razao_social,
               nome_fantasia: updated.nome_fantasia,
               telefone: updated.telefone,
+              endereco: updated.endereco ?? window.sellerCrmData.items[idxCrm].endereco,
               bairro: updated.bairro,
               cidade: updated.cidade
             };
