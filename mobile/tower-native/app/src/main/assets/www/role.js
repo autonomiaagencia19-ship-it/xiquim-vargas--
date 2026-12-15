@@ -27,6 +27,25 @@ let token = localStorage.getItem('xv_token'), me = null;
 function safeStorageSet(key, value) { try { localStorage.setItem(key, value); return true } catch (err) { console.warn(`[Storage] Cota excedida ao gravar "${key}". Limpando caches...`, err); try { const toRemove = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k !== 'xv_token' && k !== 'xv_user') { toRemove.push(k) } } toRemove.forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, value); return true } catch (err2) { try { const curToken = (key === 'xv_token') ? value : localStorage.getItem('xv_token'); const curUser = (key === 'xv_user') ? value : localStorage.getItem('xv_user'); localStorage.clear(); if (curToken) localStorage.setItem('xv_token', curToken); if (curUser) localStorage.setItem('xv_user', curUser); localStorage.setItem(key, value); return true } catch (err3) { console.error('[Storage] Falha irrecuperavel no localStorage:', err3); return false } } } }
 try { const staleCaches = []; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('xv_cache_')) staleCaches.push(k) } staleCaches.forEach(k => localStorage.removeItem(k)) } catch (_) { }
 function priceForLine(product, quantity = 1) { const minimum = Number(product?.quantidade_minima || 1); if (product?.preco_tabela != null && Number(quantity) >= minimum) return Number(product.preco_tabela); if (product?.promocao_preco != null) return Number(product.promocao_preco); return Number(product?.preco_aplicado ?? product?.preco_base ?? 0) }
+function getSellerAvailableStock(p) {
+  if (!p || p.quantidade_disponivel === null || p.quantidade_disponivel === undefined || p.quantidade_disponivel === '') return null;
+  const n = Number(p.quantidade_disponivel);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, n);
+}
+function isSellerProductUnavailable(p) {
+  if (!p) return true;
+  if (Number(p.esgotado) === 1) return true;
+  const avail = getSellerAvailableStock(p);
+  return avail !== null && avail <= 0;
+}
+function getSellerUnavailableMessage(p) {
+  return Number(p?.esgotado) === 1
+    ? 'Produto marcado como esgotado.'
+    : 'Produto sem estoque disponível.';
+}
+window.getSellerAvailableStock = getSellerAvailableStock;
+window.isSellerProductUnavailable = isSellerProductUnavailable;
 const $ = s => document.querySelector(s); function jsonArg(value) { const bytes = new TextEncoder().encode(JSON.stringify(value)); let binary = ''; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary) }
 function parseJsonArg(encoded) { return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)))) }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
@@ -403,10 +422,18 @@ let _roleDebounce = null;
 async function roleRealtimeRefresh(type, payload) {
   clearTimeout(_roleDebounce);
   _roleDebounce = setTimeout(async () => {
-    if (document.querySelector('#modal') || document.querySelector('#sellerFloatingCartModal') || document.querySelector('#storeOrderModal') || document.querySelector('#xvPdfModal') || document.querySelector('#confirmDeliveryForecastModal')) return;
-    const ae = document.activeElement;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    if (document.querySelector('#modal') || document.querySelector('#storeOrderModal') || document.querySelector('#xvPdfModal') || document.querySelector('#confirmDeliveryForecastModal')) return;
     const role = document.body.dataset.role;
+    const isSellerLiveOrderOrEdit = role === 'Vendedor Externo' && Boolean(
+      document.getElementById('sellerOrderEditForm') ||
+      window.sellerCatalogMode ||
+      document.getElementById('sellerCatalogRoot')
+    );
+    const ae = document.activeElement;
+    if (!isSellerLiveOrderOrEdit) {
+      if (document.querySelector('#sellerFloatingCartModal')) return;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+    }
     try {
       if (role === 'Frente de Loja / PDV') {
         if (type === 'clients_changed' || type === 'tab_focused') {
@@ -438,8 +465,53 @@ async function roleRealtimeRefresh(type, payload) {
         if ((type === 'products_changed' || type === 'prices_changed') && navigator.onLine && typeof refreshSellerOfflineBundle === 'function') {
           refreshSellerOfflineBundle(true).catch(() => { });
         }
-        // 1. Prioridade absoluta: se estiver montando pedido ou navegando catalogo, NUNCA redirecionar a tela
+        // 1. Prioridade absoluta: se estiver editando pedido, atualiza catálogo/itens ao vivo sem sair da tela
         if (document.getElementById('sellerOrderEditForm')) {
+          if (type === 'stock_changed' || type === 'products_changed' || type === 'prices_changed') {
+            try {
+              const cid = window.sellerOrderEditClientId || window.sellerCurrentClientId || '';
+              const cidParam = cid ? '&cliente_id=' + encodeURIComponent(cid) : '';
+              const [firstPg, stockRes] = await Promise.all([
+                api('/api/products?limit=100&page=1' + cidParam),
+                api('/api/seller/stock').catch(() => ({ items: [] }))
+              ]);
+              const allRaw = [...(firstPg?.items || [])];
+              const total = Number(firstPg?.total || allRaw.length);
+              for (let page = 2; allRaw.length < total; page++) {
+                const pg = await api('/api/products?limit=100&page=' + page + cidParam);
+                if (!(pg?.items || []).length) break;
+                allRaw.push(...pg.items);
+              }
+              const sm = new Map((stockRes?.items || []).map(x => [x.id, x]));
+              const allProducts = allRaw.map(x => ({ ...x, ...(sm.get(x.id) || {}) }));
+              window.sellerOrderAllProducts = allProducts;
+              const byId = new Map(allProducts.map(x => [x.id, x]));
+              const removedNames = [];
+              if (window.sellerOrderItems instanceof Map && window.sellerOrderItems.size > 0) {
+                for (const [prodId, cartItem] of window.sellerOrderItems.entries()) {
+                  const fresh = byId.get(prodId);
+                  if (!fresh) continue;
+                  const isOfflineEdit = Boolean(window._editingOfflineQueueId);
+                  const isExistingSynced = !isOfflineEdit && Boolean(window.sellerOrderExistingQtyById?.has(prodId));
+                  const mustRemove = Number(fresh.esgotado) === 1 || (!isExistingSynced && isSellerProductUnavailable(fresh));
+                  if (mustRemove) {
+                    window.sellerOrderItems.delete(prodId);
+                    removedNames.push(fresh.nome || cartItem.nome || prodId);
+                  } else {
+                    window.sellerOrderItems.set(prodId, { ...cartItem, ...fresh, produto_id: prodId, quantidade: cartItem.quantidade, nome: fresh.nome || cartItem.nome });
+                  }
+                }
+              }
+              window.sellerOrderCatalog = allProducts.filter(p => !(window.sellerOrderItems instanceof Map && window.sellerOrderItems.has(p.id)));
+              if (typeof renderSellerOrderItems === 'function') renderSellerOrderItems();
+              if (typeof filterSellerOrderCatalog === 'function') filterSellerOrderCatalog($('#sellerOrderSearch') || { value: '' });
+              if (removedNames.length) {
+                toastRole('Removido do carrinho (marcado como esgotado): ' + removedNames.join(', '), true);
+              }
+            } catch (e) {
+              console.warn('Erro ao atualizar catálogo na edição de pedido do vendedor:', e);
+            }
+          }
           return;
         }
         if (window.sellerCatalogMode || document.getElementById('sellerCatalogRoot')) {
@@ -447,14 +519,14 @@ async function roleRealtimeRefresh(type, payload) {
             try {
               const [p, s] = await Promise.all([
                 api('/api/products' + (window.sellerCurrentClientId ? '?cliente_id=' + encodeURIComponent(window.sellerCurrentClientId) : '')),
-                api('/api/seller/stock')
+                api('/api/seller/stock').catch(() => ({ items: [] }))
               ]);
-              const sm = new Map(s.items.map(x => [x.id, x]));
-              const items = p.items.map(x => ({ ...x, ...(sm.get(x.id) || {}) }));
+              const sm = new Map((s?.items || []).map(x => [x.id, x]));
+              const items = (p?.items || []).map(x => ({ ...x, ...(sm.get(x.id) || {}) }));
               if (window.sellerCatalogMode === 'DEMO') {
                 window.sellerCatalogItems = items;
-                const ae = document.activeElement;
-                const isTyping = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+                const activeEl = document.activeElement;
+                const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
                 if (!isTyping && !document.getElementById('modal') && typeof sellerCatalogRender === 'function') {
                   let filtered = items;
                   if (window.sellerCurrentCatId) filtered = filtered.filter(x => x.categoria_id === window.sellerCurrentCatId);
@@ -463,11 +535,19 @@ async function roleRealtimeRefresh(type, payload) {
                 }
               } else {
                 window.sellerProducts = items;
+                const removedNames = [];
                 if (window.sellerOrderItems instanceof Map && window.sellerOrderItems.size > 0) {
                   const byId = new Map(items.map(x => [x.id, x]));
                   for (const [prodId, cartItem] of window.sellerOrderItems.entries()) {
                     const fresh = byId.get(prodId);
                     if (!fresh) continue;
+                    if (isSellerProductUnavailable(fresh)) {
+                      window.sellerOrderItems.delete(prodId);
+                      removedNames.push(fresh.nome || cartItem.nome || prodId);
+                      continue;
+                    }
+                    const avail = getSellerAvailableStock(fresh);
+                    const nextQty = avail !== null ? Math.min(avail, Math.max(1, Number(cartItem.quantidade) || 1)) : Number(cartItem.quantidade || 1);
                     const updatedItem = {
                       ...cartItem,
                       ...fresh,
@@ -478,31 +558,62 @@ async function roleRealtimeRefresh(type, payload) {
                       promocao_preco: fresh.promocao_preco ?? null,
                       promocao_nome: fresh.promocao_nome ?? null,
                       produto_id: prodId,
-                      quantidade: cartItem.quantidade,
+                      quantidade: nextQty,
                       nome: fresh.nome,
-                      estoque: Number(fresh.quantidade_disponivel || 0)
+                      estoque: avail === null ? null : avail
                     };
                     updatedItem.preco = priceForLine(updatedItem, updatedItem.quantidade);
                     window.sellerOrderItems.set(prodId, updatedItem);
                   }
                 }
-                const ae = document.activeElement;
-                const isTyping = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
-                const hasGenericModal = Boolean(document.getElementById('modal'));
-                if (!isTyping && !hasGenericModal) {
-                  const prodEl = $('#sellerProducts');
-                  if (prodEl && typeof sellerRender === 'function') {
+                if (removedNames.length) {
+                  if (typeof saveSellerDraftCart === 'function') saveSellerDraftCart().catch(() => { });
+                  toastRole('Removido do carrinho (marcado como esgotado): ' + removedNames.join(', '), true);
+                }
+                const prodEl = $('#sellerProducts');
+                const activeEl = document.activeElement;
+                const activeId = activeEl?.id || '';
+                const focusedQtyVal = (activeEl && prodEl && prodEl.contains(activeEl) && activeId.startsWith('seller_qty_')) ? activeEl.value : null;
+                if (prodEl && typeof sellerRender === 'function') {
+                  const subSearchEl = $('#sellerSubSearch');
+                  const allSearchEl = document.querySelector('#sellerCatalogRoot input[oninput*="sellerFilterAll"]');
+                  if (subSearchEl && typeof sellerFilterSub === 'function') {
+                    sellerFilterSub();
+                  } else if (allSearchEl && allSearchEl.value.trim() && typeof sellerFilterAll === 'function') {
+                    sellerFilterAll(allSearchEl);
+                  } else {
                     let filtered = items;
                     if (window.sellerCurrentCatId) filtered = filtered.filter(x => x.categoria_id === window.sellerCurrentCatId);
                     if (window.sellerCurrentSubId) filtered = filtered.filter(x => x.subcategoria_id === window.sellerCurrentSubId);
                     sellerRender(filtered);
                   }
-                  if (typeof renderSellerNewOrderCart === 'function') renderSellerNewOrderCart();
-                  if (document.getElementById('sellerFloatingCartModal') && typeof openSellerFloatingCart === 'function') {
-                    openSellerFloatingCart();
+                  if (focusedQtyVal !== null && activeId) {
+                    const restoredInput = document.getElementById(activeId);
+                    if (restoredInput) {
+                      restoredInput.value = focusedQtyVal;
+                      try { restoredInput.focus(); } catch (_) { }
+                    }
                   }
-                } else {
-                  if (typeof updateFloatingCartTotals === 'function') updateFloatingCartTotals();
+                }
+                if (typeof renderSellerNewOrderCart === 'function') renderSellerNewOrderCart();
+                const floatingModal = document.getElementById('sellerFloatingCartModal');
+                if (floatingModal && typeof openSellerFloatingCart === 'function') {
+                  const modalFocusId = (activeEl && floatingModal.contains(activeEl) && activeEl.id) ? activeEl.id : '';
+                  const modalSelStart = typeof activeEl?.selectionStart === 'number' ? activeEl.selectionStart : null;
+                  openSellerFloatingCart();
+                  if (modalFocusId) {
+                    const restoredModalEl = document.getElementById(modalFocusId);
+                    if (restoredModalEl) {
+                      try {
+                        restoredModalEl.focus();
+                        if (modalSelStart !== null && typeof restoredModalEl.setSelectionRange === 'function') {
+                          restoredModalEl.setSelectionRange(modalSelStart, modalSelStart);
+                        }
+                      } catch (_) { }
+                    }
+                  }
+                } else if (typeof updateFloatingCartTotals === 'function') {
+                  updateFloatingCartTotals();
                 }
               }
             } catch (e) {
@@ -983,24 +1094,41 @@ window.sellerRepeatClient = async function (clientId) {
     const client = (window.sellerClients || []).find(c => c.id === clientId) ||
       (window.sellerCrmData?.items || []).find(c => c.id === clientId) ||
       { id: clientId, razao_social: 'Cliente' };
-    await sellerNewOrder(client);
+    await sellerNewOrder(client, { skipDraft: true });
     if (x.itens && x.itens.length) {
+      const skippedSoldOut = [];
+      let loadedCount = 0;
       for (const item of x.itens) {
         const p = (window.sellerProducts || []).find(prod => prod.id === item.produto_id);
-        if (p) {
-          const qty = Math.min(Number(p.quantidade_disponivel || 99999), Number(item.quantidade));
-          window.sellerOrderItems.set(p.id, {
-            produto_id: p.id,
-            quantidade: qty,
-            nome: p.nome,
-            preco: Number(p.preco_aplicado ?? p.preco_base),
-            estoque: Number(p.quantidade_disponivel || 0)
-          });
+        if (!p || isSellerProductUnavailable(p)) {
+          skippedSoldOut.push(p?.nome || item.produto_nome || item.nome || 'Produto');
+          continue;
         }
+        const avail = getSellerAvailableStock(p);
+        const maxStock = avail === null ? 99999 : avail;
+        const qty = Math.min(maxStock, Math.max(1, Number(item.quantidade) || 1));
+        if (qty <= 0) {
+          skippedSoldOut.push(p.nome);
+          continue;
+        }
+        window.sellerOrderItems.set(p.id, {
+          ...p,
+          produto_id: p.id,
+          quantidade: qty,
+          nome: p.nome,
+          preco: priceForLine(p, qty),
+          estoque: avail === null ? null : avail
+        });
+        loadedCount++;
       }
       renderSellerNewOrderCart();
       updateSellerCartFloating();
-      toastRole(`Último pedido (${x.itens.length} itens) carregado no carrinho! Revise as quantidades.`);
+      saveSellerDraftCart(client.id).catch(() => { });
+      if (skippedSoldOut.length > 0) {
+        toastRole('Itens indisponíveis/esgotados não adicionados: ' + skippedSoldOut.join(', '), true);
+      } else {
+        toastRole(`Último pedido (${loadedCount} itens) carregado no carrinho! Revise as quantidades.`);
+      }
     }
   } catch (e) {
     toastRole(e.message, true);
@@ -1682,12 +1810,18 @@ async function sellerEditOrder(id) {
       if ((!allProducts || !allProducts.length) && navigator.onLine) {
         try {
           const cidParam = clienteId ? '?cliente_id=' + encodeURIComponent(clienteId) : '';
-          const onlineProds = await api('/api/products' + cidParam);
-          allProducts = onlineProds?.items || [];
+          const [onlineProds, onlineStock] = await Promise.all([
+            api('/api/products' + cidParam),
+            api('/api/seller/stock').catch(() => ({ items: [] }))
+          ]);
+          const sm = new Map((onlineStock?.items || []).map(x => [x.id, x]));
+          allProducts = (onlineProds?.items || []).map(x => ({ ...x, ...(sm.get(x.id) || {}) }));
         } catch (_) { }
       }
       allProducts = Array.isArray(allProducts) ? allProducts : [];
       const allById = new Map(allProducts.map(p => [p.id, p]));
+      window.sellerOrderEditClientId = clienteId;
+      window.sellerOrderExistingQtyById = new Map();
       const rawItems = Array.isArray(meta.itens_detalhados) && meta.itens_detalhados.length
         ? meta.itens_detalhados
         : (Array.isArray(bodyObj.itens) ? bodyObj.itens.map(it => {
@@ -1728,6 +1862,17 @@ async function sellerEditOrder(id) {
         const f = Object.fromEntries(new FormData(e.currentTarget));
         const itens = [...window.sellerOrderItems.values()].filter(i => Number(i.quantidade) > 0).map(i => ({ produto_id: i.produto_id, quantidade: Number(i.quantidade) }));
         if (!itens.length) return alert('O pedido precisa manter pelo menos um item.');
+        const currentById = new Map((window.sellerOrderAllProducts || allProducts || []).map(p => [p.id, p]));
+        const invalidItems = [...window.sellerOrderItems.values()].filter(i => {
+          if (Number(i.quantidade) <= 0) return false;
+          const prod = currentById.get(i.produto_id) || i;
+          return isSellerProductUnavailable(prod);
+        });
+        if (invalidItems.length) {
+          renderSellerOrderItems();
+          toastRole('Remova os produtos esgotados do carrinho antes de finalizar: ' + invalidItems.map(x => x.nome || x.produto_nome || x.produto_id).join(', '), true);
+          return;
+        }
         try {
           const latestQ = await offlineQueueGet(queueId);
           if (!latestQ) {
@@ -1831,12 +1976,19 @@ async function sellerEditOrder(id) {
     const cidParam = o?.cliente_id ? '&cliente_id=' + encodeURIComponent(o.cliente_id) : '';
     let products = { items: [], total: 0 };
     try {
-      for (let page = 1, done = false; !done; page++) {
+      const [firstPg, stockRes] = await Promise.all([
+        api('/api/products?limit=100&page=1' + cidParam),
+        api('/api/seller/stock').catch(() => ({ items: [] }))
+      ]);
+      products.items.push(...(firstPg.items || []));
+      products.total = firstPg.total;
+      for (let page = 2; products.items.length < products.total; page++) {
         const pg = await api('/api/products?limit=100&page=' + page + cidParam);
-        products.items.push(...(pg.items || []));
-        products.total = pg.total;
-        done = products.items.length >= pg.total || !(pg.items || []).length;
+        if (!(pg.items || []).length) break;
+        products.items.push(...pg.items);
       }
+      const sm = new Map((stockRes?.items || []).map(x => [x.id, x]));
+      products.items = products.items.map(x => ({ ...x, ...(sm.get(x.id) || {}) }));
     } catch (prodErr) {
       const offlineProds = await getOfflineProductsForClient(o.cliente_id);
       if (!offlineProds) throw prodErr;
@@ -1845,6 +1997,8 @@ async function sellerEditOrder(id) {
     const allProducts = products.items || [];
     const allById = new Map(allProducts.map(p => [p.id, p]));
     const existing = new Set((x.items || []).map(i => i.produto_id));
+    window.sellerOrderEditClientId = o.cliente_id || '';
+    window.sellerOrderExistingQtyById = new Map((x.items || []).map(i => [i.produto_id, Number(i.quantidade || 0)]));
     window.sellerOrderAllProducts = allProducts;
     window.sellerOrderCatalog = allProducts.filter(p => !existing.has(p.id));
     window.sellerOrderItems = new Map((x.items || []).map(i => {
@@ -1858,6 +2012,21 @@ async function sellerEditOrder(id) {
       const f = Object.fromEntries(new FormData(e.currentTarget));
       const itens = [...window.sellerOrderItems.values()].filter(i => Number(i.quantidade) > 0).map(i => ({ produto_id: i.produto_id, quantidade: Number(i.quantidade) }));
       if (!itens.length) return alert('O pedido precisa manter pelo menos um item.');
+      const currentById = new Map((window.sellerOrderAllProducts || allProducts || []).map(p => [p.id, p]));
+      const invalidItems = [...window.sellerOrderItems.values()].filter(i => {
+        if (Number(i.quantidade) <= 0) return false;
+        const prod = currentById.get(i.produto_id) || i;
+        if (Number(prod?.esgotado) === 1) return true;
+        const oldQ = window.sellerOrderExistingQtyById?.get(i.produto_id);
+        if (oldQ == null) return isSellerProductUnavailable(prod);
+        const avail = getSellerAvailableStock(prod);
+        return avail !== null && (Number(i.quantidade) - Number(oldQ)) > avail;
+      });
+      if (invalidItems.length) {
+        renderSellerOrderItems();
+        toastRole('Remova os produtos esgotados do carrinho antes de finalizar: ' + invalidItems.map(x => x.nome || x.produto_nome || x.produto_id).join(', '), true);
+        return;
+      }
       const dTipo = f.desconto_tipo || 'VALOR';
       const dVal = Math.max(0, Number(f.desconto_valor || 0));
       const modalidade = f.modalidade_entrega || o.modalidade_entrega || 'ENTREGA';
@@ -1974,9 +2143,53 @@ async function sellerEditOrder(id) {
     alert(e.message);
   }
 }
-function renderSellerOrderItems() { const h = $('#sellerOrderItems'); if (!h) return; h.innerHTML = [...window.sellerOrderItems.values()].map(i => { const catProd = (window.sellerOrderAllProducts || window.sellerOrderCatalog || []).find(x => x.id === i.produto_id) || i; const hasTier = catProd?.preco_tabela != null && Number(catProd?.quantidade_minima) > 1; const tName = esc(catProd?.tabela_preco_nome || catProd?.tabela_nome || 'Oferta'); return `<div class="seller-edit-item" style="flex-wrap:wrap;gap:6px"><div style="flex:1;min-width:160px"><strong>${esc(i.nome)}</strong>${hasTier ? `<small style="display:block;color:var(--xv-orange,#fd5e02);font-weight:750;cursor:pointer" onclick="window.sellerOrderItems.get('${i.produto_id}').quantidade=${Number(catProd.quantidade_minima)};renderSellerOrderItems()">🏷️ ${tName}: ${money(catProd.preco_tabela)} (mín. ${catProd.quantidade_minima} un.) · <u>Usar ${catProd.quantidade_minima} un.</u></small>` : ''}</div><input type="number" min="1" max="100000" value="${Number(i.quantidade)}" oninput="window.sellerOrderItems.get('${i.produto_id}').quantidade=Number(this.value)"><button type="button" class="btn danger" onclick="window.sellerOrderItems.delete('${i.produto_id}');renderSellerOrderItems()">Remover</button></div>` }).join('') || '<span class="muted">Adicione um item.</span>' }
-function filterSellerOrderCatalog(input) { const q = normSearch(input.value).trim(); const items = (window.sellerOrderCatalog || []).filter(p => !q || productSearchHaystack(p).includes(q)); $('#sellerOrderCatalog').innerHTML = items.map(p => { const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1; return `<div class="order-catalog-item" style="flex-wrap:wrap;gap:6px"><span><strong>${esc(p.nome)}</strong><small>${esc(p.sku || 'Sem SKU')} · ${money(p.preco_aplicado ?? p.preco_base)}</small>${p.preco_tabela != null ? `<small style="display:block;color:var(--xv-orange,#fd5e02);font-weight:750">🏷️ ${tName}: ${money(p.preco_tabela)}${hasMin ? ` (a partir de ${p.quantidade_minima} un.)` : ''}</small>` : ''}</span><div style="display:flex;gap:6px;flex-wrap:wrap">${hasMin ? `<button type="button" class="btn primary" style="padding:5px 10px;font-size:12px" onclick="addSellerOrderItem('${p.id}',${Number(p.quantidade_minima)})">⚡ Mín. ${p.quantidade_minima} un.</button>` : ''}<button type="button" class="btn" onclick="addSellerOrderItem('${p.id}',1)">Adicionar</button></div></div>` }).join('') || '<span class="muted">Nenhum produto encontrado.</span>' }
-function addSellerOrderItem(id, qtyToAdd = 1) { const p = (window.sellerOrderCatalog || []).find(x => x.id === id); if (!p) return; const q = Math.max(1, Number(qtyToAdd) || 1); if (window.sellerOrderItems.has(id)) window.sellerOrderItems.get(id).quantidade += q; else window.sellerOrderItems.set(id, { ...p, produto_id: id, quantidade: q, nome: p.nome }); renderSellerOrderItems(); filterSellerOrderCatalog($('#sellerOrderSearch')) }
+function renderSellerOrderItems() {
+  const h = $('#sellerOrderItems');
+  if (!h) return;
+  h.innerHTML = [...window.sellerOrderItems.values()].map(i => {
+    const catProd = (window.sellerOrderAllProducts || window.sellerOrderCatalog || []).find(x => x.id === i.produto_id) || i;
+    const hasTier = catProd?.preco_tabela != null && Number(catProd?.quantidade_minima) > 1;
+    const tName = esc(catProd?.tabela_preco_nome || catProd?.tabela_nome || 'Oferta');
+    const isOfflineEdit = Boolean(window._editingOfflineQueueId);
+    const oldQ = window.sellerOrderExistingQtyById?.get(i.produto_id);
+    const isUnavailable = Number(catProd?.esgotado) === 1 || ((isOfflineEdit || oldQ == null) && isSellerProductUnavailable(catProd));
+    const badgeLabel = Number(catProd?.esgotado) === 1 ? 'ESGOTADO' : 'SEM ESTOQUE';
+    return `<div class="seller-edit-item${isUnavailable ? ' is-unavailable' : ''}" style="flex-wrap:wrap;gap:6px${isUnavailable ? ';border-color:#fca5a5;background:#fff5f5' : ''}"><div style="flex:1;min-width:160px"><strong>${esc(i.nome)}${isUnavailable ? ` <span class="badge badge-sold-out" style="background:#fde2e2;color:#b42318;border:1px solid #f5b5b5;font-size:11px;padding:1px 6px">${badgeLabel}</span>` : ''}</strong>${hasTier ? `<small style="display:block;color:var(--xv-orange,#fd5e02);font-weight:750;cursor:pointer" onclick="window.sellerOrderItems.get('${i.produto_id}').quantidade=${Number(catProd.quantidade_minima)};renderSellerOrderItems()">🏷️ ${tName}: ${money(catProd.preco_tabela)} (mín. ${catProd.quantidade_minima} un.) · <u>Usar ${catProd.quantidade_minima} un.</u></small>` : ''}</div><input type="number" min="1" max="100000" value="${Number(i.quantidade)}" oninput="window.sellerOrderItems.get('${i.produto_id}').quantidade=Number(this.value)"><button type="button" class="btn danger" onclick="window.sellerOrderItems.delete('${i.produto_id}');renderSellerOrderItems()">Remover</button></div>`;
+  }).join('') || '<span class="muted">Adicione um item.</span>';
+}
+function filterSellerOrderCatalog(input) {
+  const q = normSearch(input?.value).trim();
+  const items = (window.sellerOrderCatalog || []).filter(p => !q || productSearchHaystack(p).includes(q));
+  $('#sellerOrderCatalog').innerHTML = items.map(p => {
+    const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta');
+    const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1;
+    const unavailable = isSellerProductUnavailable(p);
+    const badgeLabel = Number(p.esgotado) === 1 ? 'ESGOTADO' : 'SEM ESTOQUE';
+    return `<div class="order-catalog-item${unavailable ? ' is-unavailable' : ''}" style="flex-wrap:wrap;gap:6px${unavailable ? ';opacity:0.7;background:#fff5f5;border-color:#fecaca' : ''}"><span><strong>${esc(p.nome)}${unavailable ? ` <span class="badge badge-sold-out" style="background:#fde2e2;color:#b42318;border:1px solid #f5b5b5;font-size:11px;padding:1px 6px">${badgeLabel}</span>` : ''}</strong><small>${esc(p.sku || 'Sem SKU')} · ${money(p.preco_aplicado ?? p.preco_base)}${p.quantidade_disponivel != null ? ` · Estoque: ${p.quantidade_disponivel}` : ''}</small>${p.preco_tabela != null ? `<small style="display:block;color:var(--xv-orange,#fd5e02);font-weight:750">🏷️ ${tName}: ${money(p.preco_tabela)}${hasMin ? ` (a partir de ${p.quantidade_minima} un.)` : ''}</small>` : ''}</span><div style="display:flex;gap:6px;flex-wrap:wrap">${unavailable ? '<button type="button" class="btn" disabled style="opacity:0.7;cursor:not-allowed">Indisponível</button>' : `${hasMin ? `<button type="button" class="btn primary" style="padding:5px 10px;font-size:12px" onclick="addSellerOrderItem('${p.id}',${Number(p.quantidade_minima)})">⚡ Mín. ${p.quantidade_minima} un.</button>` : ''}<button type="button" class="btn" onclick="addSellerOrderItem('${p.id}',1)">Adicionar</button>`}</div></div>`;
+  }).join('') || '<span class="muted">Nenhum produto encontrado.</span>';
+}
+function addSellerOrderItem(id, qtyToAdd = 1) {
+  const p = (window.sellerOrderCatalog || []).find(x => x.id === id)
+    || (window.sellerOrderAllProducts || []).find(x => x.id === id);
+  if (!p) return;
+  if (isSellerProductUnavailable(p)) {
+    toastRole(Number(p?.esgotado) === 1 ? 'Este produto está marcado como esgotado.' : 'Produto sem estoque disponível.', true);
+    return;
+  }
+  const avail = getSellerAvailableStock(p);
+  const maxStock = avail === null ? 99999 : avail;
+  const q = Math.max(1, Number(qtyToAdd) || 1);
+  const existingItem = window.sellerOrderItems.get(id);
+  const next = Math.min(maxStock, Number(existingItem?.quantidade || 0) + q);
+  if (next <= 0) {
+    toastRole('Produto sem estoque disponível.', true);
+    return;
+  }
+  if (existingItem) existingItem.quantidade = next;
+  else window.sellerOrderItems.set(id, { ...p, produto_id: id, quantidade: next, nome: p.nome });
+  renderSellerOrderItems();
+  filterSellerOrderCatalog($('#sellerOrderSearch') || { value: '' });
+}
 // Miniatura padronizada usada pelo Vendedor Externo e pela Loja Online (object-fit: contain, nunca corta a imagem).
 function productThumbHtml(p, label) { return `<div class="product-thumb">${p.foto_url ? `<img src="${esc(p.foto_url)}" alt="${esc(p.nome)}" loading="lazy" onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="product-image-fallback" style="display:none"></span>` : `<span class="product-image-fallback" style="display:grid"></span>`}</div>` }
 
@@ -2250,7 +2463,7 @@ function getSellerDiscountCalculations(subtotal) {
 
 
 function getSellerCartStorageKey(clientId) {
-  const sellerId = (window.me && window.me.id) ? window.me.id : 'default';
+  const sellerId = (typeof me !== 'undefined' && me && me.id) ? me.id : (window.me?.id || 'default');
   return 'xv_seller_cart_' + sellerId + '_' + clientId;
 }
 
@@ -2332,7 +2545,7 @@ async function sellerClearCartAndDraft() {
   toastRole('Carrinho limpo.');
 }
 
-async function sellerNewOrder(clientOrId) {
+async function sellerNewOrder(clientOrId, opts = {}) {
   captureSellerPortfolioState();
   try { window.AndroidApp?.warmUpLocation?.(); } catch (_) { }
 
@@ -2383,24 +2596,165 @@ async function sellerNewOrder(clientOrId) {
     window.sellerSubcategories = cats.subcategorias || [];
     window.sellerOrderItems = new Map();
     window.sellerCatalogMode = 'ORDER';
-    document.body.innerHTML = `<div class="mobile-shell seller-order-shell"><div class="mobile-content">${mobileHeader('Novo pedido', `${esc(client.razao_social || client.nome_fantasia || 'Cliente')} · Vendedor externo`)}<div class="mobile-nav" style="margin-top:15px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button class="btn" onclick="seller()">← Voltar</button><button class="btn" onclick="sellerOrders()">Pedidos</button><button id="sellerFloatingCart" class="btn seller-floating-cart-btn" type="button" aria-label="Abrir carrinho do pedido" onclick="openSellerFloatingCart()"><span class="seller-cart-icon">🛒</span><span id="sellerFloatingCartLabel">Carrinho</span><b id="sellerFloatingCartCount">0</b></button></div><div id="sellerCatalogRoot" style="margin-top:12px"></div><section class="mobile-card seller-cart-dashboard" style="margin-top:18px"><div class="section-title"><h2>Carrinho do pedido</h2><span id="sellerCartCount" class="badge">0 itens</span></div><div id="sellerCartItems" class="seller-cart-items"><span class="muted">Nenhum produto selecionado.</span></div><div class="form" style="margin-top:14px"><div class="field"><label>Desconto</label><div style="display:flex;gap:6px"><select id="sellerDiscountType" style="width:110px" onchange="syncSellerCartDiscountFromPage()"><option value="VALOR">R$ valor</option><option value="PERCENTUAL">%</option></select><input id="sellerDiscount" type="number" min="0" step="0.01" value="0" style="flex:1" oninput="syncSellerCartDiscountFromPage()"></div></div><div class="field" style="grid-column:1/-1"><label>Observação</label><textarea id="sellerObs" rows="2" oninput="syncSellerCartObsFromPage()"></textarea></div></div><div class="seller-cart-summary-box" style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;"><div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:6px"><span>Subtotal dos itens:</span><strong id="sellerCartSubtotal">${money(0)}</strong></div><div id="sellerCartDiscountRow" style="display:none;justify-content:space-between;font-size:14px;color:#16a34a;margin-bottom:6px"><span>Desconto aplicado:</span><strong id="sellerCartDiscountDisplay">-R$ 0,00</strong></div><div class="seller-cart-total" style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;border-top:1px solid #cbd5e1;padding-top:8px;color:var(--xv-brand-navy,#061a4f)"><span>Total a pagar:</span><strong id="sellerCartTotal" class="orange">${money(0)}</strong></div></div><button class="btn primary seller-finalize" style="width:100%;margin-top:14px;padding:12px;font-size:16px;font-weight:750" onclick="submitSellerOrder('${client.id}')">Finalizar pedido e gerar PDF</button></section></div><button id="sellerMinimalCartFab" class="seller-cart-fab" type="button" aria-label="Abrir carrinho do pedido" onclick="openSellerFloatingCart()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 3.5h2.5l2.3 11.2a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.1L21 7.5H6"/></svg></button></div>`;
+
+    let removedDraftNames = [];
+    if (!opts?.skipDraft) {
+      const draft = await loadSellerDraftCart(client.id).catch(() => null);
+      if (draft && typeof draft === 'object') {
+        if (draft.discountVal !== undefined) window._sellerCurrentDiscountVal = Math.max(0, Number(draft.discountVal) || 0);
+        if (draft.discountType === 'PERCENTUAL' || draft.discountType === 'VALOR') window._sellerCurrentDiscountType = draft.discountType;
+        if (typeof draft.obs === 'string') window._sellerCurrentObs = draft.obs;
+        if (Array.isArray(draft.items) && draft.items.length) {
+          const prodById = new Map((window.sellerProducts || []).map(prod => [prod.id, prod]));
+          for (const dItem of draft.items) {
+            const prodId = dItem?.produto_id;
+            if (!prodId) continue;
+            const prod = prodById.get(prodId);
+            if (!prod || isSellerProductUnavailable(prod)) {
+              removedDraftNames.push(prod?.nome || dItem?.nome || prodId);
+              continue;
+            }
+            const avail = getSellerAvailableStock(prod);
+            const maxSt = avail === null ? 99999 : avail;
+            const qty = Math.min(maxSt, Math.max(1, Number(dItem.quantidade) || 1));
+            if (qty <= 0) {
+              removedDraftNames.push(prod.nome);
+              continue;
+            }
+            window.sellerOrderItems.set(prodId, {
+              ...prod,
+              produto_id: prodId,
+              quantidade: qty,
+              nome: prod.nome,
+              preco: priceForLine(prod, qty),
+              estoque: avail === null ? null : avail
+            });
+          }
+        }
+      }
+    }
+
+    document.body.innerHTML = `<div class="mobile-shell seller-order-shell"><div class="mobile-content">${mobileHeader('Novo pedido', `${esc(client.razao_social || client.nome_fantasia || 'Cliente')} · Vendedor externo`)}<div class="mobile-nav" style="margin-top:15px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button class="btn" onclick="seller()">← Voltar</button><button class="btn" onclick="sellerOrders()">Pedidos</button><button id="sellerFloatingCart" class="btn seller-floating-cart-btn" type="button" aria-label="Abrir carrinho do pedido" onclick="openSellerFloatingCart()"><span class="seller-cart-icon">🛒</span><span id="sellerFloatingCartLabel">Carrinho</span><b id="sellerFloatingCartCount">0</b></button></div><div id="sellerCatalogRoot" style="margin-top:12px"></div><section class="mobile-card seller-cart-dashboard" style="margin-top:18px"><div class="section-title"><h2>Carrinho do pedido</h2><span id="sellerCartCount" class="badge">0 itens</span></div><div id="sellerCartItems" class="seller-cart-items"><span class="muted">Nenhum produto selecionado.</span></div><div class="form" style="margin-top:14px"><div class="field"><label>Desconto</label><div style="display:flex;gap:6px"><select id="sellerDiscountType" style="width:110px" onchange="syncSellerCartDiscountFromPage()"><option value="VALOR" ${window._sellerCurrentDiscountType !== 'PERCENTUAL' ? 'selected' : ''}>R$ valor</option><option value="PERCENTUAL" ${window._sellerCurrentDiscountType === 'PERCENTUAL' ? 'selected' : ''}>%</option></select><input id="sellerDiscount" type="number" min="0" step="0.01" value="${window._sellerCurrentDiscountVal || 0}" style="flex:1" oninput="syncSellerCartDiscountFromPage()"></div></div><div class="field" style="grid-column:1/-1"><label>Observação</label><textarea id="sellerObs" rows="2" oninput="syncSellerCartObsFromPage()">${esc(window._sellerCurrentObs || '')}</textarea></div></div><div class="seller-cart-summary-box" style="margin-top:14px;padding:12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;"><div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:6px"><span>Subtotal dos itens:</span><strong id="sellerCartSubtotal">${money(0)}</strong></div><div id="sellerCartDiscountRow" style="display:none;justify-content:space-between;font-size:14px;color:#16a34a;margin-bottom:6px"><span>Desconto aplicado:</span><strong id="sellerCartDiscountDisplay">-R$ 0,00</strong></div><div class="seller-cart-total" style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;border-top:1px solid #cbd5e1;padding-top:8px;color:var(--xv-brand-navy,#061a4f)"><span>Total a pagar:</span><strong id="sellerCartTotal" class="orange">${money(0)}</strong></div></div><button class="btn primary seller-finalize" style="width:100%;margin-top:14px;padding:12px;font-size:16px;font-weight:750" onclick="submitSellerOrder('${client.id}')">Finalizar pedido e gerar PDF</button></section></div><button id="sellerMinimalCartFab" class="seller-cart-fab" type="button" aria-label="Abrir carrinho do pedido" onclick="openSellerFloatingCart()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 3.5h2.5l2.3 11.2a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.1L21 7.5H6"/></svg></button></div>`;
     sellerShowCategories();
     renderSellerNewOrderCart();
     initSellerFloatingCart();
     initSellerScrollFloatingBack();
+    if (removedDraftNames.length > 0) {
+      await saveSellerDraftCart(client.id).catch(() => { });
+      toastRole('Itens esgotados/indisponíveis foram removidos do rascunho: ' + removedDraftNames.join(', '), true);
+    }
   } catch (err) {
     console.error('Erro em sellerNewOrder:', err);
     alert('Não foi possível iniciar o pedido para este cliente: ' + (err.message || 'Erro de comunicação ou dados'));
   }
 }
-function sellerRender(items) { const el = $('#sellerProducts'); if (el) el.innerHTML = items.map(p => { const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1; const maxSt = p.quantidade_disponivel || 99999; return `<article class="product-card" data-seller-product-id="${esc(p.id)}">${productThumbHtml(p, p.marca || 'PRODUTO')}<h4>${esc(p.nome)}</h4><div class="muted">${esc(p.tamanho || p.sabor || p.sku || '')}</div>${hasMin ? `<div class="promo-label" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap" onclick="selectSellerMinQty('${p.id}',${Number(p.quantidade_minima)},${maxSt})" title="Clique para selecionar ${p.quantidade_minima} un. com preço ${tName}"><span>🏷️ ${tName}: <strong>${money(p.preco_tabela)}</strong> (a partir de ${p.quantidade_minima} un.)</span><span style="background:rgba(255,255,255,0.25);padding:2px 7px;border-radius:6px;font-size:11px;font-weight:800;text-decoration:underline">Selecionar ${p.quantidade_minima} un.</span></div>` : (p.preco_tabela != null ? `<div class="promo-label">🏷️ ${tName}: ${money(p.preco_tabela)}</div>` : '')}<div class="product-price" id="seller_price_${esc(p.id)}">${money(p.preco_aplicado ?? p.preco_base)}</div>${Number(p.esgotado) ? '<div class="promo-label" style="background:#b42318">ESGOTADO</div><button class="btn" disabled>Indisponível</button>' : `<div class="muted" style="margin-bottom:6px">Estoque disponível: ${p.quantidade_disponivel ?? 'N/A'}</div><div class="seller-card-qty-row"><span class="seller-card-qty-label">Qtd:</span><div class="seller-qty-stepper"><button type="button" aria-label="Diminuir quantidade" onclick="stepSellerCardQty('${p.id}',-1,${maxSt})">−</button><input type="number" id="seller_qty_${esc(p.id)}" value="1" min="1" max="${maxSt}" step="1" inputmode="numeric" onchange="sanitizeSellerCardQty(this,${maxSt},'${p.id}')" oninput="updateSellerCardPriceDisplay('${p.id}')"><button type="button" aria-label="Aumentar quantidade" onclick="stepSellerCardQty('${p.id}',1,${maxSt})">＋</button></div></div><button class="btn primary seller-add-btn" style="width:100%" onclick="addSellerNewOrderItemWithQty('${p.id}')">Adicionar ao carrinho</button>`}</article>` }).join('') }
+function sellerRender(items) {
+  const el = $('#sellerProducts');
+  if (!el) return;
+  el.innerHTML = items.map(p => {
+    const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta');
+    const hasMin = p.preco_tabela != null && Number(p.quantidade_minima) > 1;
+    const avail = getSellerAvailableStock(p);
+    const maxSt = avail === null ? 99999 : avail;
+    const unavailable = isSellerProductUnavailable(p);
+    const badgeLabel = Number(p.esgotado) === 1 ? 'ESGOTADO' : 'SEM ESTOQUE';
+    return `<article class="product-card" data-seller-product-id="${esc(p.id)}">${productThumbHtml(p, p.marca || 'PRODUTO')}<h4>${esc(p.nome)}</h4><div class="muted">${esc(p.tamanho || p.sabor || p.sku || '')}</div>${hasMin ? `<div class="promo-label" style="${unavailable ? '' : 'cursor:pointer;'}display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap" ${unavailable ? '' : `onclick="selectSellerMinQty('${p.id}',${Number(p.quantidade_minima)},${maxSt})" title="Clique para selecionar ${p.quantidade_minima} un. com preço ${tName}"`}><span>🏷️ ${tName}: <strong>${money(p.preco_tabela)}</strong> (a partir de ${p.quantidade_minima} un.)</span>${unavailable ? '' : `<span style="background:rgba(255,255,255,0.25);padding:2px 7px;border-radius:6px;font-size:11px;font-weight:800;text-decoration:underline">Selecionar ${p.quantidade_minima} un.</span>`}</div>` : (p.preco_tabela != null ? `<div class="promo-label">🏷️ ${tName}: ${money(p.preco_tabela)}</div>` : '')}<div class="product-price" id="seller_price_${esc(p.id)}">${money(p.preco_aplicado ?? p.preco_base)}</div>${unavailable ? `<div class="promo-label" style="background:#b42318">${badgeLabel}</div><button class="btn" disabled>Indisponível</button>` : `<div class="muted" style="margin-bottom:6px">Estoque disponível: ${p.quantidade_disponivel ?? 'N/A'}</div><div class="seller-card-qty-row"><span class="seller-card-qty-label">Qtd:</span><div class="seller-qty-stepper"><button type="button" aria-label="Diminuir quantidade" onclick="stepSellerCardQty('${p.id}',-1,${maxSt})">−</button><input type="number" id="seller_qty_${esc(p.id)}" value="1" min="1" max="${maxSt}" step="1" inputmode="numeric" onchange="sanitizeSellerCardQty(this,${maxSt},'${p.id}')" oninput="updateSellerCardPriceDisplay('${p.id}')"><button type="button" aria-label="Aumentar quantidade" onclick="stepSellerCardQty('${p.id}',1,${maxSt})">＋</button></div></div><button class="btn primary seller-add-btn" style="width:100%" onclick="addSellerNewOrderItemWithQty('${p.id}')">Adicionar ao carrinho</button>`}</article>`;
+  }).join('');
+}
 function updateSellerCardPriceDisplay(id) { const p = (window.sellerProducts || []).find(x => x.id === id); const el = document.getElementById('seller_qty_' + id); const priceEl = document.getElementById('seller_price_' + id); if (!p || !priceEl) return; const q = Math.max(1, parseInt(el?.value, 10) || 1); priceEl.textContent = money(priceForLine(p, q)) }
-function selectSellerMinQty(id, minQty, maxStock) { const el = document.getElementById('seller_qty_' + id); if (!el) return; const max = Number(maxStock) || 99999; const target = Math.max(1, Math.min(max, Number(minQty) || 1)); el.value = target; updateSellerCardPriceDisplay(id); const p = (window.sellerProducts || []).find(x => x.id === id); const tName = p?.tabela_preco_nome || p?.tabela_nome || 'Oferta'; if (target < Number(minQty)) { toastRole(`Estoque máximo disponível: ${max} un.`, true) } else { toastRole(`✓ ${target} un. selecionadas — ${tName}: ${money(priceForLine(p, target))}/un`) } }
-function setSellerCartMinQty(id, minQty) { const item = window.sellerOrderItems?.get(id); if (!item) return; const max = item.estoque || 99999; const next = Math.max(1, Math.min(max, Number(minQty) || 1)); item.quantidade = next; item.preco = priceForLine(item, next); renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart(); if ($('#sellerFloatingCartModal')) openSellerFloatingCart(); toastRole(`✓ Quantidade ajustada para ${next} un. (${money(item.preco)}/un)`) }
-function stepSellerCardQty(id, delta, maxStock) { const el = document.getElementById('seller_qty_' + id); if (!el) return; const cur = parseInt(el.value, 10) || 1, max = Number(maxStock) || 99999; el.value = Math.max(1, Math.min(max, cur + delta)); updateSellerCardPriceDisplay(id) }
-function sanitizeSellerCardQty(el, maxStock, id) { if (!el) return; let v = parseInt(el.value, 10), max = Number(maxStock) || 99999; if (isNaN(v) || v < 1) v = 1; if (v > max) { v = max; toastRole(`Estoque máximo disponível: ${max} un.`, true) } el.value = v; if (id) updateSellerCardPriceDisplay(id) }
-function addSellerNewOrderItemWithQty(id) { const el = document.getElementById('seller_qty_' + id); const qty = parseInt(el?.value, 10) || 1; addSellerNewOrderItem(id, qty); if (el) { el.value = 1; updateSellerCardPriceDisplay(id) } }
-function addSellerNewOrderItem(id, qty = 1) { const p = (window.sellerProducts || []).find(x => x.id === id); if (!p || Number(p.esgotado)) return; if (!window.sellerOrderItems) window.sellerOrderItems = new Map(); const current = window.sellerOrderItems.get(id); const addQty = Math.max(1, Number(qty) || 1); const maxStock = Number(p.quantidade_disponivel ?? 99999); const next = Math.min(maxStock, Number(current?.quantidade || 0) + addQty); window.sellerOrderItems.set(id, { ...p, produto_id: id, quantidade: next, nome: p.nome, preco: priceForLine(p, next), estoque: Number(p.quantidade_disponivel || 0) }); renderSellerNewOrderCart(); updateSellerCartFloating(); flashSellerProductAdded(id); saveSellerDraftCart(); }
+function selectSellerMinQty(id, minQty, maxStock) {
+  const p = (window.sellerProducts || []).find(x => x.id === id);
+  if (p && isSellerProductUnavailable(p)) { toastRole(getSellerUnavailableMessage(p), true); return; }
+  const el = document.getElementById('seller_qty_' + id); if (!el) return;
+  const avail = p ? getSellerAvailableStock(p) : (maxStock === null || maxStock === undefined ? null : Math.max(0, Number(maxStock) || 0));
+  const max = avail === null ? 99999 : avail;
+  if (max <= 0) { toastRole(getSellerUnavailableMessage(p), true); return; }
+  const target = Math.max(1, Math.min(max, Number(minQty) || 1));
+  el.value = target; updateSellerCardPriceDisplay(id);
+  const tName = p?.tabela_preco_nome || p?.tabela_nome || 'Oferta';
+  if (target < Number(minQty)) { toastRole(`Estoque máximo disponível: ${max} un.`, true) } else { toastRole(`✓ ${target} un. selecionadas — ${tName}: ${money(priceForLine(p, target))}/un`) }
+}
+function setSellerCartMinQty(id, minQty) {
+  const item = window.sellerOrderItems?.get(id); if (!item) return;
+  const prod = (window.sellerProducts || []).find(x => x.id === id) || item;
+  if (isSellerProductUnavailable(prod)) {
+    window.sellerOrderItems.delete(id);
+    renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart();
+    if ($('#sellerFloatingCartModal')) openSellerFloatingCart();
+    toastRole(getSellerUnavailableMessage(prod), true);
+    return;
+  }
+  const avail = getSellerAvailableStock(prod);
+  const max = avail === null ? 99999 : avail;
+  if (max <= 0) {
+    window.sellerOrderItems.delete(id);
+    renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart();
+    if ($('#sellerFloatingCartModal')) openSellerFloatingCart();
+    toastRole(getSellerUnavailableMessage(prod), true);
+    return;
+  }
+  const next = Math.max(1, Math.min(max, Number(minQty) || 1));
+  item.quantidade = next; item.preco = priceForLine(prod, next); item.estoque = avail === null ? null : avail;
+  renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart();
+  if ($('#sellerFloatingCartModal')) openSellerFloatingCart();
+  toastRole(`✓ Quantidade ajustada para ${next} un. (${money(item.preco)}/un)`);
+}
+function stepSellerCardQty(id, delta, maxStock) {
+  const p = (window.sellerProducts || []).find(x => x.id === id);
+  if (p && isSellerProductUnavailable(p)) { toastRole(getSellerUnavailableMessage(p), true); return; }
+  const el = document.getElementById('seller_qty_' + id); if (!el) return;
+  const avail = p ? getSellerAvailableStock(p) : (maxStock === null || maxStock === undefined ? null : Math.max(0, Number(maxStock) || 0));
+  const max = avail === null ? 99999 : avail;
+  if (max <= 0) { el.value = 0; toastRole(getSellerUnavailableMessage(p), true); return; }
+  const cur = parseInt(el.value, 10) || 1;
+  el.value = Math.max(1, Math.min(max, cur + delta));
+  updateSellerCardPriceDisplay(id);
+}
+function sanitizeSellerCardQty(el, maxStock, id) {
+  if (!el) return;
+  const p = id ? (window.sellerProducts || []).find(x => x.id === id) : null;
+  const avail = p ? getSellerAvailableStock(p) : (maxStock === null || maxStock === undefined ? null : Math.max(0, Number(maxStock) || 0));
+  const max = avail === null ? 99999 : avail;
+  if (max <= 0 || (p && isSellerProductUnavailable(p))) { el.value = 0; toastRole(getSellerUnavailableMessage(p), true); return; }
+  let v = parseInt(el.value, 10);
+  if (isNaN(v) || v < 1) v = 1;
+  if (v > max) { v = max; toastRole(`Estoque máximo disponível: ${max} un.`, true) }
+  el.value = v;
+  if (id) updateSellerCardPriceDisplay(id);
+}
+function addSellerNewOrderItemWithQty(id) {
+  const p = (window.sellerProducts || []).find(x => x.id === id);
+  if (!p || isSellerProductUnavailable(p)) { toastRole(getSellerUnavailableMessage(p), true); return; }
+  const el = document.getElementById('seller_qty_' + id);
+  const qty = parseInt(el?.value, 10) || 1;
+  addSellerNewOrderItem(id, qty);
+  if (el) { el.value = 1; updateSellerCardPriceDisplay(id) }
+}
+function addSellerNewOrderItem(id, qty = 1) {
+  const p = (window.sellerProducts || []).find(x => x.id === id);
+  if (!p || isSellerProductUnavailable(p)) {
+    toastRole(p ? getSellerUnavailableMessage(p) : 'Produto indisponível.', true);
+    return;
+  }
+  const avail = getSellerAvailableStock(p);
+  const maxStock = avail === null ? 99999 : avail;
+  if (maxStock <= 0) {
+    toastRole(getSellerUnavailableMessage(p), true);
+    return;
+  }
+  if (!window.sellerOrderItems) window.sellerOrderItems = new Map();
+  const current = window.sellerOrderItems.get(id);
+  const addQty = Math.max(1, Number(qty) || 1);
+  const next = Math.min(maxStock, Number(current?.quantidade || 0) + addQty);
+  if (next <= 0) {
+    window.sellerOrderItems.delete(id);
+    renderSellerNewOrderCart(); updateSellerCartFloating(); saveSellerDraftCart();
+    toastRole(getSellerUnavailableMessage(p), true);
+    return;
+  }
+  window.sellerOrderItems.set(id, { ...p, produto_id: id, quantidade: next, nome: p.nome, preco: priceForLine(p, next), estoque: avail === null ? null : avail });
+  renderSellerNewOrderCart(); updateSellerCartFloating(); flashSellerProductAdded(id); saveSellerDraftCart();
+}
 function flashSellerProductAdded(id) { const card = document.querySelector(`[data-seller-product-id="${CSS.escape(id)}"]`); if (!card) return; card.classList.remove('seller-product-added'); void card.offsetWidth; card.classList.add('seller-product-added'); const btn = card.querySelector('.seller-add-btn'); if (btn) { const original = btn.textContent; btn.textContent = '✓ Adicionado'; btn.classList.add('seller-add-confirm'); clearTimeout(btn._confirmTimer); btn._confirmTimer = setTimeout(() => { btn.textContent = original; btn.classList.remove('seller-add-confirm') }, 900) } }
 function updateSellerCartFloating() { const count = [...(window.sellerOrderItems?.values() || [])].reduce((n, i) => n + i.quantidade, 0); const el = $('#sellerFloatingCartCount'); if (el) el.textContent = count; const label = $('#sellerFloatingCartLabel'); if (label) label.textContent = count ? `${count} ${count === 1 ? 'item' : 'itens'}` : 'Carrinho' }
 function openSellerFloatingCart() {
@@ -2410,7 +2764,7 @@ function openSellerFloatingCart() {
   const calc = getSellerDiscountCalculations(subtotal);
   const existing = $('#sellerFloatingCartModal');
   if (existing) existing.remove();
-  document.body.insertAdjacentHTML('beforeend', `<div id="sellerFloatingCartModal" class="seller-cart-overlay seller-cart-fullscreen-overlay"><aside class="seller-floating-cart seller-cart-fullscreen"><div class="panel-title seller-cart-fullscreen-header"><button type="button" class="btn seller-cart-back-btn" onclick="closeSellerFloatingCart()">← Voltar</button><h2>🛒 Carrinho do pedido</h2><div style="display:flex;gap:6px"><button type="button" class="btn" style="padding:4px 8px;font-size:12px;color:#b42318;border-color:#fecdca" onclick="sellerClearCartAndDraft()" title="Limpar carrinho">🗑️ Limpar</button><button type="button" class="btn" aria-label="Fechar carrinho" onclick="closeSellerFloatingCart()">✕</button></div></div><div class="seller-cart-fullscreen-body"><div class="seller-floating-count"><strong>${count} ${count === 1 ? 'item selecionado' : 'itens selecionados'}</strong></div><div class="seller-floating-items">${items.length ? items.map(i => { const tName = esc(i.tabela_preco_nome || i.tabela_nome || 'Oferta'); const hasMin = i.preco_tabela != null && Number(i.quantidade_minima) > 1; return `<div class="seller-floating-line"><div><strong>${esc(i.nome)}</strong><div class="muted">${money(i.preco)} · estoque ${i.estoque}</div>${hasMin && i.quantidade < Number(i.quantidade_minima) ? `<button type="button" class="btn" style="margin-top:4px;padding:2px 8px;font-size:11px;font-weight:750;background:#fff7ed;color:var(--xv-orange,#fd5e02);border:1px solid #fdba74" onclick="setSellerCartMinQty('${i.produto_id}',${Number(i.quantidade_minima)})">🏷️ ${tName}: ${money(i.preco_tabela)} (mín. ${i.quantidade_minima} un.) · Aplicar</button>` : (hasMin ? `<small style="color:#16a34a;font-weight:750;display:block">✓ ${tName} aplicado (${money(i.preco_tabela)}/un)</small>` : '')}</div><div class="seller-floating-controls"><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',-1);openSellerFloatingCart()">−</button><strong>${i.quantidade}</strong><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',1);openSellerFloatingCart()">+</button><button type="button" class="btn danger" onclick="removeSellerNewOrderItem('${i.produto_id}');openSellerFloatingCart()">Remover</button></div></div>` }).join('') : '<div class="empty-state">Nenhum produto adicionado.</div>'}</div><div class="form seller-floating-form"><div class="field"><label>Desconto</label><div class="seller-discount-row"><span>Tipo</span><select id="sellerFloatingDiscountType" onchange="syncSellerFloatingDiscount()"><option value="VALOR" ${calc.type === 'VALOR' ? 'selected' : ''}>R$ valor</option><option value="PERCENTUAL" ${calc.type === 'PERCENTUAL' ? 'selected' : ''}>%</option></select><input id="sellerFloatingDiscount" type="number" min="0" step="0.01" value="${calc.val || 0}" oninput="syncSellerFloatingDiscount()"></div></div><div class="field"><label>Observação</label><textarea id="sellerFloatingObs" rows="2" oninput="syncSellerFloatingObs()">${esc(window._sellerCurrentObs || $('#sellerObs')?.value || '')}</textarea></div></div></div><div class="seller-cart-fullscreen-footer"><div class="seller-floating-summary-box" style="padding:12px;background:#f8fafc;border-radius:10px;margin-bottom:10px;border:1px solid #dfe5ed"><div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:4px"><span>Subtotal dos itens:</span><strong id="sellerFloatingSubtotal">${money(subtotal)}</strong></div><div id="sellerFloatingDiscountRow" style="display:${calc.discountAmount > 0 ? 'flex' : 'none'};justify-content:space-between;font-size:14px;color:#16a34a;margin-bottom:4px"><span>Desconto aplicado:</span><strong id="sellerFloatingDiscountDisplay">-${money(calc.discountAmount)}</strong></div><div class="seller-floating-total" style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;border-top:1px solid #cbd5e1;padding-top:6px;color:var(--xv-brand-navy,#061a4f)"><span>Total a pagar:</span><strong id="sellerFloatingTotal" class="orange">${money(calc.total)}</strong></div></div><button class="btn primary seller-finalize" onclick="closeSellerFloatingCart();submitSellerOrder(window.sellerCurrentClientId)" ${items.length ? '' : 'disabled'}>Finalizar pedido e gerar PDF</button></div></aside></div>`);
+  document.body.insertAdjacentHTML('beforeend', `<div id="sellerFloatingCartModal" class="seller-cart-overlay seller-cart-fullscreen-overlay"><aside class="seller-floating-cart seller-cart-fullscreen"><div class="panel-title seller-cart-fullscreen-header"><button type="button" class="btn seller-cart-back-btn" onclick="closeSellerFloatingCart()">← Voltar</button><h2>🛒 Carrinho do pedido</h2><div style="display:flex;gap:6px"><button type="button" class="btn" style="padding:4px 8px;font-size:12px;color:#b42318;border-color:#fecdca" onclick="sellerClearCartAndDraft()" title="Limpar carrinho">🗑️ Limpar</button><button type="button" class="btn" aria-label="Fechar carrinho" onclick="closeSellerFloatingCart()">✕</button></div></div><div class="seller-cart-fullscreen-body"><div class="seller-floating-count"><strong>${count} ${count === 1 ? 'item selecionado' : 'itens selecionados'}</strong></div><div class="seller-floating-items">${items.length ? items.map(i => { const tName = esc(i.tabela_preco_nome || i.tabela_nome || 'Oferta'); const hasMin = i.preco_tabela != null && Number(i.quantidade_minima) > 1; const prodRef = (window.sellerProducts || []).find(x => x.id === i.produto_id) || i; const isUnavailable = isSellerProductUnavailable(prodRef); const unavailBadge = Number(prodRef?.esgotado) === 1 ? 'ESGOTADO' : 'SEM ESTOQUE'; return `<div class="seller-floating-line${isUnavailable ? ' seller-cart-line-unavailable' : ''}" ${isUnavailable ? 'style="border:1px solid #fca5a5;background:#fff5f5;border-radius:8px;padding:8px"' : ''}><div><strong>${esc(i.nome)}${isUnavailable ? ` <span class="badge badge-sold-out" style="background:#fde2e2;color:#b42318;border:1px solid #f5b5b5;font-size:11px;padding:1px 6px">${unavailBadge}</span>` : ''}</strong><div class="muted">${money(i.preco)} · estoque ${i.estoque ?? 'N/A'}</div>${hasMin && !isUnavailable && i.quantidade < Number(i.quantidade_minima) ? `<button type="button" class="btn" style="margin-top:4px;padding:2px 8px;font-size:11px;font-weight:750;background:#fff7ed;color:var(--xv-orange,#fd5e02);border:1px solid #fdba74" onclick="setSellerCartMinQty('${i.produto_id}',${Number(i.quantidade_minima)})">🏷️ ${tName}: ${money(i.preco_tabela)} (mín. ${i.quantidade_minima} un.) · Aplicar</button>` : (hasMin && !isUnavailable ? `<small style="color:#16a34a;font-weight:750;display:block">✓ ${tName} aplicado (${money(i.preco_tabela)}/un)</small>` : '')}</div><div class="seller-floating-controls"><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',-1);openSellerFloatingCart()">−</button><strong>${i.quantidade}</strong><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',1);openSellerFloatingCart()">+</button><button type="button" class="btn danger" onclick="removeSellerNewOrderItem('${i.produto_id}');openSellerFloatingCart()">Remover</button></div></div>` }).join('') : '<div class="empty-state">Nenhum produto adicionado.</div>'}</div><div class="form seller-floating-form"><div class="field"><label>Desconto</label><div class="seller-discount-row"><span>Tipo</span><select id="sellerFloatingDiscountType" onchange="syncSellerFloatingDiscount()"><option value="VALOR" ${calc.type === 'VALOR' ? 'selected' : ''}>R$ valor</option><option value="PERCENTUAL" ${calc.type === 'PERCENTUAL' ? 'selected' : ''}>%</option></select><input id="sellerFloatingDiscount" type="number" min="0" step="0.01" value="${calc.val || 0}" oninput="syncSellerFloatingDiscount()"></div></div><div class="field"><label>Observação</label><textarea id="sellerFloatingObs" rows="2" oninput="syncSellerFloatingObs()">${esc(window._sellerCurrentObs || $('#sellerObs')?.value || '')}</textarea></div></div></div><div class="seller-cart-fullscreen-footer"><div class="seller-floating-summary-box" style="padding:12px;background:#f8fafc;border-radius:10px;margin-bottom:10px;border:1px solid #dfe5ed"><div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:4px"><span>Subtotal dos itens:</span><strong id="sellerFloatingSubtotal">${money(subtotal)}</strong></div><div id="sellerFloatingDiscountRow" style="display:${calc.discountAmount > 0 ? 'flex' : 'none'};justify-content:space-between;font-size:14px;color:#16a34a;margin-bottom:4px"><span>Desconto aplicado:</span><strong id="sellerFloatingDiscountDisplay">-${money(calc.discountAmount)}</strong></div><div class="seller-floating-total" style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;border-top:1px solid #cbd5e1;padding-top:6px;color:var(--xv-brand-navy,#061a4f)"><span>Total a pagar:</span><strong id="sellerFloatingTotal" class="orange">${money(calc.total)}</strong></div></div><button class="btn primary seller-finalize" onclick="closeSellerFloatingCart();submitSellerOrder(window.sellerCurrentClientId)" ${items.length ? '' : 'disabled'}>Finalizar pedido e gerar PDF</button></div></aside></div>`);
 }
 function closeSellerFloatingCart() { document.querySelector('#sellerFloatingCartModal')?.remove() }
 function syncSellerFloatingDiscount() {
@@ -2466,7 +2820,33 @@ function updateFloatingCartTotals() {
   }
   if (tot) tot.textContent = money(calc.total);
 }
-function changeSellerNewOrderQty(id, delta) { const item = window.sellerOrderItems?.get(id); if (!item) return; const next = Math.max(0, Math.min(item.estoque || 99999, item.quantidade + delta)); if (!next) window.sellerOrderItems.delete(id); else { item.quantidade = next; item.preco = priceForLine(item, next) } renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart(); }
+function changeSellerNewOrderQty(id, delta) {
+  const item = window.sellerOrderItems?.get(id);
+  if (!item) return;
+  const prod = (window.sellerProducts || []).find(x => x.id === id) || item;
+  if (delta > 0 && isSellerProductUnavailable(prod)) {
+    window.sellerOrderItems.delete(id);
+    renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart();
+    toastRole(getSellerUnavailableMessage(prod), true);
+    return;
+  }
+  const avail = getSellerAvailableStock(prod);
+  const max = avail === null ? 99999 : avail;
+  if (max <= 0) {
+    window.sellerOrderItems.delete(id);
+    renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart();
+    toastRole(getSellerUnavailableMessage(prod), true);
+    return;
+  }
+  const next = Math.max(0, Math.min(max, Number(item.quantidade || 0) + Number(delta || 0)));
+  if (!next) window.sellerOrderItems.delete(id);
+  else {
+    item.quantidade = next;
+    item.preco = priceForLine(prod, next);
+    item.estoque = avail === null ? null : avail;
+  }
+  renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart();
+}
 function removeSellerNewOrderItem(id) { window.sellerOrderItems?.delete(id); renderSellerNewOrderCart(); updateFloatingCartTotals(); saveSellerDraftCart(); }
 function renderSellerNewOrderCart() {
   const host = $('#sellerCartItems');
@@ -2490,7 +2870,7 @@ function renderSellerNewOrderCart() {
     }
     totalDisplay.textContent = money(calc.total);
   }
-  host.innerHTML = items.length ? items.map(i => { const tName = esc(i.tabela_preco_nome || i.tabela_nome || 'Oferta'); const hasMin = i.preco_tabela != null && Number(i.quantidade_minima) > 1; return `<div class="seller-cart-line"><div class="seller-cart-info"><strong>${esc(i.nome)}</strong><span class="muted">${money(i.preco)} · estoque ${i.estoque}</span>${hasMin && i.quantidade < Number(i.quantidade_minima) ? `<button type="button" class="btn" style="margin-top:4px;padding:2px 8px;font-size:11px;font-weight:750;background:#fff7ed;color:var(--xv-orange,#fd5e02);border:1px solid #fdba74" onclick="setSellerCartMinQty('${i.produto_id}',${Number(i.quantidade_minima)})">🏷️ ${tName}: ${money(i.preco_tabela)} (mín. ${i.quantidade_minima} un.) · Aplicar ${i.quantidade_minima} un.</button>` : (hasMin ? `<small style="color:#16a34a;font-weight:750;display:block">✓ ${tName} aplicado (${money(i.preco_tabela)}/un)</small>` : '')}</div><div class="seller-cart-controls"><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',-1)">−</button><strong>${i.quantidade}</strong><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',1)">+</button><button type="button" class="btn danger" onclick="removeSellerNewOrderItem('${i.produto_id}')">Remover</button></div></div>` }).join('') : '<span class="muted">Nenhum produto selecionado. Use "Adicionar ao carrinho" no catálogo acima.</span>';
+  host.innerHTML = items.length ? items.map(i => { const tName = esc(i.tabela_preco_nome || i.tabela_nome || 'Oferta'); const hasMin = i.preco_tabela != null && Number(i.quantidade_minima) > 1; const prodRef = (window.sellerProducts || []).find(x => x.id === i.produto_id) || i; const isUnavailable = isSellerProductUnavailable(prodRef); const unavailBadge = Number(prodRef?.esgotado) === 1 ? 'ESGOTADO' : 'SEM ESTOQUE'; return `<div class="seller-cart-line${isUnavailable ? ' seller-cart-line-unavailable' : ''}" ${isUnavailable ? 'style="border:1px solid #fca5a5;background:#fff5f5;border-radius:8px;padding:8px"' : ''}><div class="seller-cart-info"><strong>${esc(i.nome)}${isUnavailable ? ` <span class="badge badge-sold-out" style="background:#fde2e2;color:#b42318;border:1px solid #f5b5b5;font-size:11px;padding:1px 6px">${unavailBadge}</span>` : ''}</strong><span class="muted">${money(i.preco)} · estoque ${i.estoque ?? 'N/A'}</span>${hasMin && !isUnavailable && i.quantidade < Number(i.quantidade_minima) ? `<button type="button" class="btn" style="margin-top:4px;padding:2px 8px;font-size:11px;font-weight:750;background:#fff7ed;color:var(--xv-orange,#fd5e02);border:1px solid #fdba74" onclick="setSellerCartMinQty('${i.produto_id}',${Number(i.quantidade_minima)})">🏷️ ${tName}: ${money(i.preco_tabela)} (mín. ${i.quantidade_minima} un.) · Aplicar ${i.quantidade_minima} un.</button>` : (hasMin && !isUnavailable ? `<small style="color:#16a34a;font-weight:750;display:block">✓ ${tName} aplicado (${money(i.preco_tabela)}/un)</small>` : '')}</div><div class="seller-cart-controls"><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',-1)">−</button><strong>${i.quantidade}</strong><button type="button" class="btn" onclick="changeSellerNewOrderQty('${i.produto_id}',1)">+</button><button type="button" class="btn danger" onclick="removeSellerNewOrderItem('${i.produto_id}')">Remover</button></div></div>` }).join('') : '<span class="muted">Nenhum produto selecionado. Use "Adicionar ao carrinho" no catálogo acima.</span>';
 }
 function initSellerFloatingCart() { const nav = document.querySelector('.mobile-nav'); if (!document.querySelector('#sellerFloatingCart')) { const btnHtml = `<button id="sellerFloatingCart" class="btn seller-floating-cart-btn" type="button" aria-label="Abrir carrinho do pedido" onclick="openSellerFloatingCart()"><span class="seller-cart-icon">🛒</span><span id="sellerFloatingCartLabel">Carrinho</span><b id="sellerFloatingCartCount">0</b></button>`; if (nav) nav.insertAdjacentHTML('beforeend', btnHtml); else document.body.insertAdjacentHTML('beforeend', btnHtml); } updateSellerCartFloating() }
 function handleSellerScrollFloatingBack() {
@@ -2602,6 +2982,23 @@ async function submitSellerOrder(clientId) {
   const targetClientId = clientId || window.sellerCurrentClientId;
   if (!targetClientId) return toastRole('Cliente não selecionado para o pedido.', true);
 
+  let catalogForCheck = Array.isArray(window.sellerProducts) && window.sellerProducts.length ? window.sellerProducts : null;
+  if (!catalogForCheck) {
+    catalogForCheck = await getOfflineProductsForClient(targetClientId).catch(() => null);
+  }
+  const catalogById = new Map((catalogForCheck || []).map(p => [p.id, p]));
+  const unavailableInCart = items.filter(cartItem => {
+    const prod = catalogById.get(cartItem.produto_id) || cartItem;
+    return isSellerProductUnavailable(prod);
+  });
+  if (unavailableInCart.length) {
+    if (!window.sellerProducts?.length && catalogForCheck?.length) window.sellerProducts = catalogForCheck;
+    renderSellerNewOrderCart();
+    if ($('#sellerFloatingCartModal')) openSellerFloatingCart();
+    toastRole('Remova os produtos esgotados do carrinho antes de finalizar: ' + unavailableInCart.map(x => x.nome || x.produto_nome || x.produto_id).join(', '), true);
+    return;
+  }
+
   // Capture discount and notes before closing modals or resetting DOM
   const discType = window._sellerCurrentDiscountType || $('#sellerDiscountType')?.value || $('#sellerFloatingDiscountType')?.value || 'VALOR';
   const discVal = Number(window._sellerCurrentDiscountVal !== undefined ? window._sellerCurrentDiscountVal : ($('#sellerDiscount')?.value || $('#sellerFloatingDiscount')?.value || 0));
@@ -2696,7 +3093,7 @@ async function submitSellerOrder(clientId) {
   } catch (e) { toastRole(e.message, true) }
 }
 async function sellerStock() { window.sellerCatalogMode = null; captureSellerPortfolioState(); const x = await api('/api/seller/stock'); window._sellerBackNavLevel = 'STOCK'; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Estoque disponível', `${esc(me.nome)} · Somente consulta`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Clientes</button><button class="btn" onclick="sellerOrders()">▣ Pedidos</button><button class="btn primary" onclick="sellerStock()">↻ Atualizar</button></div><div class="mobile-card"><input id="sellerStockSearch" class="search" style="background:#fff;color:#172033" placeholder="Pesquisar produto" oninput="sellerStockFilter(this)"></div><div id="sellerStockList">${x.items.map(sellerStockRow).join('')}</div></div></div>`; initSellerScrollFloatingBack() }
-function sellerStockRow(x) { return `<article class="mobile-card seller-stock-row" data-search="${esc(productSearchHaystack(x))}"><div class="route-row">${x.foto_url ? `<img class="catalog-mini-photo" src="${esc(x.foto_url)}" alt="${esc(x.nome)}" onerror="this.style.display='none'">` : `<div class="client-icon">◉</div>`}<div><h3>${esc(x.nome)}</h3><div class="muted">SKU: ${esc(x.sku)}</div><div class="muted">${esc(x.descricao || 'Sem descrição')}</div></div><strong class="orange">${x.quantidade_disponivel}</strong></div></article>` }
+function sellerStockRow(x) { const isSoldOut = Number(x.esgotado) === 1; return `<article class="mobile-card seller-stock-row" data-search="${esc(productSearchHaystack(x))}"><div class="route-row">${x.foto_url ? `<img class="catalog-mini-photo" src="${esc(x.foto_url)}" alt="${esc(x.nome)}" onerror="this.style.display='none'">` : `<div class="client-icon">◉</div>`}<div><h3>${esc(x.nome)}${isSoldOut ? ' <span class="badge badge-sold-out" style="background:#fde2e2;color:#b42318;border:1px solid #f5b5b5;font-size:11px;padding:1px 6px">ESGOTADO</span>' : ''}</h3><div class="muted">SKU: ${esc(x.sku)}</div><div class="muted">${esc(x.descricao || 'Sem descrição')}</div></div><strong class="orange">${x.quantidade_disponivel}</strong></div></article>` }
 function sellerStockFilter(i) { const q = normSearch(i.value).trim(); document.querySelectorAll('.seller-stock-row').forEach(x => x.style.display = !q || x.dataset.search.includes(q) ? '' : 'none') }
 async function retryOfflineOrderSync(queueId) {
   try {

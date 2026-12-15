@@ -9073,3 +9073,16 @@ body[data-role="Motorista"] .mobile-nav .btn.driver-logout-btn,
     justify-content: flex-start;
   }
 }
+
+.order-catalog-item.is-unavailable,
+.seller-edit-item.is-unavailable,
+.seller-cart-line-unavailable {
+  background: #fff5f5;
+  border-color: #fecaca;
+}
+
+.badge-sold-out {
+  background: #fde2e2;
+  color: #b42318;
+  border: 1px solid #f5b5b5;
+}
