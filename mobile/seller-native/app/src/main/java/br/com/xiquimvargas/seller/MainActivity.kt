@@ -623,7 +623,7 @@ class MainActivity : Activity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun launchWebView(baseUrl: String) {
+    private fun launchWebView(baseUrl: String, overrideUrl: String? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
@@ -709,6 +709,28 @@ class MainActivity : Activity() {
                             showOfflineScreen(view?.url ?: (baseUrl + targetPath), "HTTP $code: Página não encontrada ou erro no servidor")
                         }
                     }
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    val rawUrl = view?.url
+                    val recoveryUrl = if (!rawUrl.isNullOrBlank() && rawUrl != "about:blank") {
+                        rawUrl
+                    } else {
+                        Api.getBaseUrl() + targetPath
+                    }
+                    try {
+                        (view?.parent as? ViewGroup)?.removeView(view)
+                        view?.destroy()
+                    } catch (_: Exception) {}
+                    if (currentWebView === view) {
+                        currentWebView = null
+                    }
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            launchWebView(Api.getBaseUrl(), recoveryUrl)
+                        }
+                    }
+                    return true
                 }
             }
 
@@ -800,7 +822,8 @@ class MainActivity : Activity() {
                 }
             }
 
-            loadUrl(baseUrl + targetPath)
+            val initialUrl = if (!overrideUrl.isNullOrBlank()) overrideUrl else (baseUrl + targetPath)
+            loadUrl(initialUrl)
         }
         currentWebView = webView
         setContentView(webView)
@@ -824,11 +847,20 @@ class MainActivity : Activity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (currentWebView?.canGoBack() == true) {
-                currentWebView?.goBack()
-                return true
-            }
-            if (currentWebView != null) {
+            val wv = currentWebView
+            if (wv != null) {
+                if (wv.canGoBack()) {
+                    val history = wv.copyBackForwardList()
+                    val prevIndex = history.currentIndex - 1
+                    val prevUrl = if (prevIndex >= 0) history.getItemAtIndex(prevIndex)?.url else null
+                    val currentUrl = wv.url ?: ""
+                    val isOnOfflineAsset = currentUrl.startsWith("file:///android_asset/www/vendedor.html")
+                    val prevIsSameOfflineAsset = prevUrl != null && prevUrl.startsWith("file:///android_asset/www/vendedor.html")
+                    if (!prevUrl.isNullOrBlank() && prevUrl != "about:blank" && !(isOnOfflineAsset && !prevIsSameOfflineAsset)) {
+                        wv.goBack()
+                        return true
+                    }
+                }
                 moveTaskToBack(true)
                 return true
             }

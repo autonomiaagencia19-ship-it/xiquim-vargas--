@@ -539,10 +539,20 @@ async function roleRealtimeRefresh(type, payload) {
                 const activeEl = document.activeElement;
                 const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
                 if (!isTyping && !document.getElementById('modal') && typeof sellerCatalogRender === 'function') {
-                  let filtered = items;
-                  if (window.sellerCurrentCatId) filtered = filtered.filter(x => x.categoria_id === window.sellerCurrentCatId);
-                  if (window.sellerCurrentSubId) filtered = filtered.filter(x => x.subcategoria_id === window.sellerCurrentSubId);
-                  sellerCatalogRender(filtered);
+                  const subSearchEl = $('#sellerSubSearch') || $('#sellerCatSearchSub');
+                  const allSearchEl = $('#sellerCatSearchAll') || document.querySelector('#sellerCatalogRoot input[oninput*="sellerFilterAll"]');
+                  const subMinVal = String($('#sellerSubMin')?.value || '').trim();
+                  const subMaxVal = String($('#sellerSubMax')?.value || '').trim();
+                  if (subSearchEl && (String(subSearchEl.value || '').trim() || subMinVal || subMaxVal) && typeof sellerFilterSub === 'function') {
+                    sellerFilterSub({ immediate: true });
+                  } else if (allSearchEl && String(allSearchEl.value || '').trim() && typeof sellerFilterAll === 'function') {
+                    sellerFilterAll(allSearchEl, { immediate: true });
+                  } else {
+                    let filtered = items;
+                    if (window.sellerCurrentCatId) filtered = filtered.filter(x => x.categoria_id === window.sellerCurrentCatId);
+                    if (window.sellerCurrentSubId) filtered = filtered.filter(x => x.subcategoria_id === window.sellerCurrentSubId);
+                    sellerCatalogRender(filtered);
+                  }
                 }
               } else {
                 window.sellerProducts = items;
@@ -586,12 +596,12 @@ async function roleRealtimeRefresh(type, payload) {
                 const activeId = activeEl?.id || '';
                 const focusedQtyVal = (activeEl && prodEl && prodEl.contains(activeEl) && activeId.startsWith('seller_qty_')) ? activeEl.value : null;
                 if (prodEl && typeof sellerRender === 'function') {
-                  const subSearchEl = $('#sellerSubSearch');
-                  const allSearchEl = document.querySelector('#sellerCatalogRoot input[oninput*="sellerFilterAll"]');
+                  const subSearchEl = $('#sellerSubSearch') || $('#sellerCatSearchSub');
+                  const allSearchEl = $('#sellerCatSearchAll') || document.querySelector('#sellerCatalogRoot input[oninput*="sellerFilterAll"]');
                   if (subSearchEl && typeof sellerFilterSub === 'function') {
-                    sellerFilterSub();
+                    sellerFilterSub({ immediate: true });
                   } else if (allSearchEl && allSearchEl.value.trim() && typeof sellerFilterAll === 'function') {
-                    sellerFilterAll(allSearchEl);
+                    sellerFilterAll(allSearchEl, { immediate: true });
                   } else {
                     let filtered = items;
                     if (window.sellerCurrentCatId) filtered = filtered.filter(x => x.categoria_id === window.sellerCurrentCatId);
@@ -1713,11 +1723,103 @@ async function sellerRefreshCrm() {
 window.sellerRefreshCrm = sellerRefreshCrm;
 
 async function sellerCatalog() { captureSellerPortfolioState(); let p, s, cats; try { [p, s, cats] = await Promise.all([api('/api/products'), api('/api/seller/stock'), api('/api/categories')]); await offlinePut('kv', 'sellerCatalogProducts', p.items); await offlinePut('kv', 'sellerCatalogStock', s.items); await offlinePut('kv', 'sellerCategories', cats) } catch (e) { const cp = await offlineGet('kv', 'sellerCatalogProducts'); const cs = await offlineGet('kv', 'sellerCatalogStock'); const ccats = await offlineGet('kv', 'sellerCategories'); if (!cp || !cs || !ccats) throw e; p = { items: cp }; s = { items: cs }; cats = ccats } const sm = new Map(s.items.map(x => [x.id, x])); const products = p.items.map(x => ({ ...x, ...(sm.get(x.id) || {}) })); window.sellerCatalogItems = products; window.sellerCategories = cats.categorias; window.sellerSubcategories = cats.subcategorias; window.sellerCatalogMode = 'DEMO'; window._sellerBackNavLevel = 'CATEGORIES'; window.sellerCurrentCatId = ''; window.sellerCurrentSubId = ''; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Catálogo', `${esc(me.nome)} · Demonstrativo`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Voltar</button><button class="btn primary" onclick="exportSellerCatalogPdf()">⇩ Exportar catálogo completo (PDF)</button></div><div id="sellerCatalogRoot"></div></div></div>`; sellerShowCategories(); initSellerScrollFloatingBack() }
-function sellerShowCategories() { window._sellerBackNavLevel = 'CATEGORIES'; window.sellerCurrentCatId = ''; window.sellerCurrentSubId = ''; const cats = window.sellerCategories || []; const html = cats.length ? `<div class="grid" style="margin-top:14px;margin-bottom:24px;">${cats.map(c => `<div class="mobile-card" style="cursor:pointer" onclick="sellerShowSubcategories('${c.id}')"><h3>${esc(c.nome)}</h3><p class="muted">${esc(c.descricao || '')}</p></div>`).join('')}</div>` : ''; $('#sellerCatalogRoot').innerHTML = `<div class="section-title"><h2>Catálogo por Categoria</h2></div>${html}<div class="section-title"><h2>Todos os Produtos</h2></div><input class="search" style="margin-bottom:14px;background:#fff;color:#172033;border-color:#dbe3ec" placeholder="Pesquisar produto..." oninput="sellerFilterAll(this)"><div id="sellerProducts" class="product-grid"></div>`; const items = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts; if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(items); else sellerRender(items); updateSellerScrollFloatingBackLabel() }
-function sellerFilterAll(input) { const q = normSearch(input.value).trim(); const items = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts; const filtered = !q ? items : items.filter(p => productSearchHaystack(p).includes(q)); if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(filtered); else sellerRender(filtered) }
-function sellerShowSubcategories(catId) { const cat = window.sellerCategories.find(c => c.id === catId); const subs = (window.sellerSubcategories || []).filter(s => s.categoria_id === catId); window._sellerBackNavLevel = 'SUBCATEGORIES'; window.sellerCurrentCatId = catId; window.sellerCurrentSubId = ''; const allItems = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts; const catItems = (allItems || []).filter(p => p.categoria_id === catId); $('#sellerCatalogRoot').innerHTML = `<div class="mobile-nav" style="margin-bottom:14px"><button class="btn" onclick="sellerShowCategories()">← Voltar às categorias</button></div><div class="section-title"><h2>Subcategorias de ${esc(cat?.nome || '')}</h2><span class="muted">${catItems.length} produtos</span></div><div class="grid" style="margin-top:14px;margin-bottom:20px;"><div class="mobile-card" style="cursor:pointer;border-left:4px solid #f97316" onclick="sellerShowProductsSub('','Todos os Produtos (${catItems.length})','${catId}')"><h3>Todos os Produtos</h3><p class="muted">Ver todos os produtos de ${esc(cat?.nome || '')}</p></div>${subs.length ? subs.map(s => { const cnt = (allItems || []).filter(p => p.subcategoria_id === s.id).length; return `<div class="mobile-card" style="cursor:pointer" onclick="sellerShowProductsSub('${s.id}','${esc(s.nome).replace(/'/g, "\\'").replace(/"/g, "&quot;")}','${catId}')"><h3>${esc(s.nome)}</h3><p class="muted">${cnt} produtos</p></div>` }).join('') : '<p class="muted">Nenhuma subcategoria.</p>'}</div><div class="section-title"><h2>Produtos em ${esc(cat?.nome || '')}</h2></div><div id="sellerProducts" class="product-grid" style="margin-top:14px"></div>`; if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(catItems); else sellerRender(catItems); window.scrollTo({ top: 0, behavior: 'smooth' }); updateSellerScrollFloatingBackLabel() }
-function sellerShowProductsSub(subId, subName, catId) { window._sellerBackNavLevel = 'PRODUCTS_SUB'; window.sellerCurrentSubId = subId; window.sellerCurrentCatId = catId; $('#sellerCatalogRoot').innerHTML = `<div class="mobile-nav" style="margin-bottom:14px;display:flex;gap:8px"><button class="btn" onclick="sellerShowSubcategories('${catId || ''}')">← Subcategorias</button><button class="btn" onclick="sellerShowCategories()">🏠 Categorias</button></div><div class="section-title"><h2>${esc(subName)}</h2></div><div class="form" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px;"><input id="sellerSubSearch" class="search" style="grid-column:1/-1" placeholder="Pesquisar produto..." oninput="sellerFilterSub()"><div class="field"><label>Menor preço (R$)</label><input type="number" step="0.01" min="0" id="sellerSubMin" class="search" placeholder="0,00" oninput="sellerFilterSub()"></div><div class="field"><label>Maior preço (R$)</label><input type="number" step="0.01" min="0" id="sellerSubMax" class="search" placeholder="Sem limite" oninput="sellerFilterSub()"></div><div style="grid-column:1/-1;display:flex;gap:8px;margin-top:4px;"><button type="button" class="btn" onclick="const s=$('#sellerSubSearch');if(s)s.value='';const mn=$('#sellerSubMin');if(mn)mn.value='';const mx=$('#sellerSubMax');if(mx)mx.value='';sellerFilterSub()">Limpar filtros</button></div></div><div id="sellerProducts" class="product-grid" style="margin-top:14px"></div>`; sellerFilterSub(); window.scrollTo({ top: 0, behavior: 'smooth' }); updateSellerScrollFloatingBackLabel() }
-function sellerFilterSub() { const q = normSearch($('#sellerSubSearch')?.value).trim(); const minRaw = $('#sellerSubMin')?.value; const maxRaw = $('#sellerSubMax')?.value; const min = minRaw !== '' && minRaw != null ? Number(minRaw) : 0; const max = maxRaw !== '' && maxRaw != null ? Number(maxRaw) : Infinity; const subId = window.sellerCurrentSubId; const catId = window.sellerCurrentCatId; const items = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts; const filtered = (items || []).filter(x => { if (catId && x.categoria_id !== catId) return false; if (subId && x.subcategoria_id !== subId) return false; const price = Number(x.promocao_preco != null ? x.promocao_preco : (x.preco_aplicado ?? x.preco_base)); if (price < min || price > max) return false; if (q && !productSearchHaystack(x).includes(q)) return false; return true }); if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(filtered); else sellerRender(filtered) }
+function clearSellerSearchDebounce() {
+  if (window._sellerSearchDebounceTimer) {
+    clearTimeout(window._sellerSearchDebounceTimer);
+    window._sellerSearchDebounceTimer = null;
+  }
+}
+function sellerShowCategories() {
+  clearSellerSearchDebounce();
+  window._sellerBackNavLevel = 'CATEGORIES';
+  window.sellerCurrentCatId = '';
+  window.sellerCurrentSubId = '';
+  const cats = window.sellerCategories || [];
+  const html = cats.length ? `<div class="grid" style="margin-top:14px;margin-bottom:24px;">${cats.map(c => `<div class="mobile-card" style="cursor:pointer" onclick="sellerShowSubcategories('${c.id}')"><h3>${esc(c.nome)}</h3><p class="muted">${esc(c.descricao || '')}</p></div>`).join('')}</div>` : '';
+  $('#sellerCatalogRoot').innerHTML = `<div class="section-title"><h2>Catálogo por Categoria</h2></div>${html}<div class="section-title"><h2>Todos os Produtos</h2></div><input id="sellerCatSearchAll" class="search" style="margin-bottom:14px;background:#fff;color:#172033;border-color:#dbe3ec" placeholder="Pesquisar produto..." oninput="sellerFilterAll(this)"><div id="sellerProducts" class="product-grid"></div>`;
+  const items = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts;
+  if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(items);
+  else sellerRender(items);
+  updateSellerScrollFloatingBackLabel();
+}
+function _runSellerFilterAll(input) {
+  const q = normSearch(input?.value).trim();
+  const items = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts;
+  const filtered = !q ? (items || []) : (items || []).filter(p => productSearchHaystack(p).includes(q));
+  if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(filtered);
+  else sellerRender(filtered);
+}
+function sellerFilterAll(input, opts) {
+  const q = normSearch(input?.value).trim();
+  clearSellerSearchDebounce();
+  if (!q || opts?.immediate) {
+    _runSellerFilterAll(input);
+    return;
+  }
+  window._sellerSearchDebounceTimer = setTimeout(() => {
+    window._sellerSearchDebounceTimer = null;
+    _runSellerFilterAll(input);
+  }, 140);
+}
+function sellerShowSubcategories(catId) {
+  clearSellerSearchDebounce();
+  const cat = window.sellerCategories.find(c => c.id === catId);
+  const subs = (window.sellerSubcategories || []).filter(s => s.categoria_id === catId);
+  window._sellerBackNavLevel = 'SUBCATEGORIES';
+  window.sellerCurrentCatId = catId;
+  window.sellerCurrentSubId = '';
+  const allItems = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts;
+  const catItems = (allItems || []).filter(p => p.categoria_id === catId);
+  $('#sellerCatalogRoot').innerHTML = `<div class="mobile-nav" style="margin-bottom:14px"><button class="btn" onclick="sellerShowCategories()">← Voltar às categorias</button></div><div class="section-title"><h2>Subcategorias de ${esc(cat?.nome || '')}</h2><span class="muted">${catItems.length} produtos</span></div><div class="grid" style="margin-top:14px;margin-bottom:20px;"><div class="mobile-card" style="cursor:pointer;border-left:4px solid #f97316" onclick="sellerShowProductsSub('','Todos os Produtos (${catItems.length})','${catId}')"><h3>Todos os Produtos</h3><p class="muted">Ver todos os produtos de ${esc(cat?.nome || '')}</p></div>${subs.length ? subs.map(s => { const cnt = (allItems || []).filter(p => p.subcategoria_id === s.id).length; return `<div class="mobile-card" style="cursor:pointer" onclick="sellerShowProductsSub('${s.id}','${esc(s.nome).replace(/'/g, "\\'").replace(/"/g, "&quot;")}','${catId}')"><h3>${esc(s.nome)}</h3><p class="muted">${cnt} produtos</p></div>` }).join('') : '<p class="muted">Nenhuma subcategoria.</p>'}</div><div class="section-title"><h2>Produtos em ${esc(cat?.nome || '')}</h2></div><div id="sellerProducts" class="product-grid" style="margin-top:14px"></div>`;
+  if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(catItems);
+  else sellerRender(catItems);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  updateSellerScrollFloatingBackLabel();
+}
+function sellerShowProductsSub(subId, subName, catId) {
+  clearSellerSearchDebounce();
+  window._sellerBackNavLevel = 'PRODUCTS_SUB';
+  window.sellerCurrentSubId = subId;
+  window.sellerCurrentCatId = catId;
+  $('#sellerCatalogRoot').innerHTML = `<div class="mobile-nav" style="margin-bottom:14px;display:flex;gap:8px"><button class="btn" onclick="sellerShowSubcategories('${catId || ''}')">← Subcategorias</button><button class="btn" onclick="sellerShowCategories()">🏠 Categorias</button></div><div class="section-title"><h2>${esc(subName)}</h2></div><div class="form" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px;"><input id="sellerSubSearch" class="search" style="grid-column:1/-1" placeholder="Pesquisar produto..." oninput="sellerFilterSub()"><div class="field"><label>Menor preço (R$)</label><input type="number" step="0.01" min="0" id="sellerSubMin" class="search" placeholder="0,00" oninput="sellerFilterSub()"></div><div class="field"><label>Maior preço (R$)</label><input type="number" step="0.01" min="0" id="sellerSubMax" class="search" placeholder="Sem limite" oninput="sellerFilterSub()"></div><div style="grid-column:1/-1;display:flex;gap:8px;margin-top:4px;"><button type="button" class="btn" onclick="const s=$('#sellerSubSearch');if(s)s.value='';const mn=$('#sellerSubMin');if(mn)mn.value='';const mx=$('#sellerSubMax');if(mx)mx.value='';sellerFilterSub({ immediate: true })">Limpar filtros</button></div></div><div id="sellerProducts" class="product-grid" style="margin-top:14px"></div>`;
+  sellerFilterSub({ immediate: true });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  updateSellerScrollFloatingBackLabel();
+}
+function _runSellerFilterSub() {
+  const searchEl = $('#sellerSubSearch') || $('#sellerCatSearchSub');
+  const q = normSearch(searchEl?.value).trim();
+  const minRaw = $('#sellerSubMin')?.value;
+  const maxRaw = $('#sellerSubMax')?.value;
+  const min = minRaw !== '' && minRaw != null ? Number(minRaw) : 0;
+  const max = maxRaw !== '' && maxRaw != null ? Number(maxRaw) : Infinity;
+  const subId = window.sellerCurrentSubId;
+  const catId = window.sellerCurrentCatId;
+  const items = window.sellerCatalogMode === 'DEMO' ? window.sellerCatalogItems : window.sellerProducts;
+  const filtered = (items || []).filter(x => {
+    if (catId && x.categoria_id !== catId) return false;
+    if (subId && x.subcategoria_id !== subId) return false;
+    const price = Number(x.promocao_preco != null ? x.promocao_preco : (x.preco_aplicado ?? x.preco_base));
+    if (price < min || price > max) return false;
+    if (q && !productSearchHaystack(x).includes(q)) return false;
+    return true;
+  });
+  if (window.sellerCatalogMode === 'DEMO') sellerCatalogRender(filtered);
+  else sellerRender(filtered);
+}
+function sellerFilterSub(opts) {
+  const searchEl = $('#sellerSubSearch') || $('#sellerCatSearchSub');
+  const q = normSearch(searchEl?.value).trim();
+  clearSellerSearchDebounce();
+  if (!q || opts?.immediate) {
+    _runSellerFilterSub();
+    return;
+  }
+  window._sellerSearchDebounceTimer = setTimeout(() => {
+    window._sellerSearchDebounceTimer = null;
+    _runSellerFilterSub();
+  }, 140);
+}
 function sellerCatalogRender(items) { const el = $('#sellerProducts') || $('#sellerCatalogList'); if (el) el.innerHTML = items.map(p => { const tName = esc(p.tabela_preco_nome || p.tabela_nome || 'Oferta'); return `<article class="product-card">${productThumbHtml(p, p.marca || 'PRODUTO')}<h4>${esc(p.nome)}</h4><div class="muted">${esc(p.tamanho || p.sabor || p.sku || '')}</div>${p.preco_tabela != null ? `<div class="promo-label">🏷️ ${tName}: ${money(p.preco_tabela)}${Number(p.quantidade_minima) > 1 ? ` a partir de ${p.quantidade_minima} un.` : ''}</div>` : ''}<div class="product-price">${money(p.preco_aplicado ?? p.preco_base)}</div>${Number(p.esgotado) ? '<div class="promo-label" style="background:#b42318">ESGOTADO</div><button class="btn" disabled>Indisponível</button>' : ''}</article>` }).join('') }
 async function sellerDashboard(filterYm) { window.sellerCatalogMode = null; captureSellerPortfolioState(); try { const url = '/api/seller/dashboard/monthly' + (filterYm ? '?mes=' + encodeURIComponent(filterYm) : ''); const x = await api(url); const ymParts = (x.ano_mes || new Date().toISOString().slice(0, 7)).split('-').map(Number); const curYear = ymParts[0] || new Date().getFullYear(); const curMonth = ymParts[1] || (new Date().getMonth() + 1); const meses = [{ v: 1, l: '01 - Jan' }, { v: 2, l: '02 - Fev' }, { v: 3, l: '03 - Mar' }, { v: 4, l: '04 - Abr' }, { v: 5, l: '05 - Mai' }, { v: 6, l: '06 - Jun' }, { v: 7, l: '07 - Jul' }, { v: 8, l: '08 - Ago' }, { v: 9, l: '09 - Set' }, { v: 10, l: '10 - Out' }, { v: 11, l: '11 - Nov' }, { v: 12, l: '12 - Dez' }]; const anos = [2024, 2025, 2026, 2027, 2028, 2029, 2030]; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Painel do mês', `${esc(me.nome)} · Vendas do mês`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Minha carteira</button><button class="btn" onclick="sellerOrders()">▣ Pedidos</button><button class="btn primary" onclick="sellerDashboard('${filterYm || ''}')">↻ Atualizar</button></div><div class="mobile-card" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700">📅 Filtrar Mês/Ano:</span><div style="display:flex;gap:6px"><select id="sellerSelfMonth" class="search" style="padding:6px 10px;font-size:13px;border-radius:8px" onchange="sellerDashboard($('#sellerSelfYear').value+'-'+String(this.value).padStart(2,'0'))">${meses.map(m => `<option value="${m.v}" ${m.v === curMonth ? 'selected' : ''}>${m.l}</option>`).join('')}</select><select id="sellerSelfYear" class="search" style="padding:6px 10px;font-size:13px;border-radius:8px" onchange="sellerDashboard(this.value+'-'+String($('#sellerSelfMonth').value).padStart(2,'0'))">${anos.map(y => `<option value="${y}" ${y === curYear ? 'selected' : ''}>${y}</option>`).join('')}</select></div></div><div class="grid" style="margin-top:12px"><div class="mobile-card"><small class="muted">Pedidos no mês (${esc(x.mes)})</small><h2>${Number(x.pedidos || 0)}</h2></div><div class="mobile-card"><small class="muted">Valor total dos pedidos (${esc(x.mes)})</small><h2 class="orange">${money(x.valor_total)}</h2><p class="muted" style="font-size:16px">Valor dos pedidos emitidos, não apenas pagamentos recebidos.</p></div></div><div class="mobile-card" style="margin-top:12px"><strong>${esc(x.mes || 'Mês atual')}</strong><p class="muted">Considera os pedidos emitidos por você e os pedidos da sua carteira de clientes neste mês.</p></div></div>${bottom('home')}</div>` } catch (e) { alert(e.message) } }
 async function sellerMyRoutes() {
@@ -2280,7 +2382,7 @@ function addSellerOrderItem(id, qtyToAdd = 1) {
   filterSellerOrderCatalog($('#sellerOrderSearch') || { value: '' });
 }
 // Miniatura padronizada usada pelo Vendedor Externo e pela Loja Online (object-fit: contain, nunca corta a imagem).
-function productThumbHtml(p, label) { return `<div class="product-thumb">${p.foto_url ? `<img src="${esc(p.foto_url)}" alt="${esc(p.nome)}" loading="lazy" onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="product-image-fallback" style="display:none"></span>` : `<span class="product-image-fallback" style="display:grid"></span>`}</div>` }
+function productThumbHtml(p, label) { return `<div class="product-thumb">${p.foto_url ? `<img src="${esc(p.foto_url)}" alt="${esc(p.nome)}" loading="lazy" decoding="async" onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='grid'"><span class="product-image-fallback" style="display:none"></span>` : `<span class="product-image-fallback" style="display:grid"></span>`}</div>` }
 
 async function sellerNewClient(opts = {}) {
   const { prefill = null, replaceQueueId = null } = opts || {};
@@ -3005,6 +3107,10 @@ function handleSellerScrollFloatingBack() {
     sellerShowCategories();
     return;
   }
+  if (lvl === 'CATEGORIES') {
+    if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
   seller();
 }
 function updateSellerScrollFloatingBackLabel() {
@@ -3015,9 +3121,12 @@ function updateSellerScrollFloatingBackLabel() {
   if (lvl === 'PRODUCTS_SUB') text = '← Voltar às Subcategorias';
   else if (lvl === 'SUBCATEGORIES') text = '← Voltar às Categorias';
   else if (lvl === 'STOCK') text = '← Voltar para Clientes';
-  else if (lvl === 'CATEGORIES') text = '← Voltar para Clientes';
+  else if (lvl === 'CATEGORIES') text = '↑ Topo';
   const span = btn.querySelector('.seller-scroll-back-label');
   if (span) span.textContent = text;
+  if (typeof btn.setAttribute === 'function') {
+    btn.setAttribute('aria-label', lvl === 'CATEGORIES' ? 'Voltar ao topo' : 'Voltar');
+  }
 }
 function initSellerScrollFloatingBack() {
   let btn = document.getElementById('sellerScrollBackBtn');
@@ -3034,13 +3143,38 @@ function initSellerScrollFloatingBack() {
       b.classList.remove('visible');
       return;
     }
+    const activeEl = document.activeElement;
+    const isInputFocused = Boolean(activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT'));
+    if (isInputFocused) {
+      b.classList.remove('visible');
+      return;
+    }
     const y = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
     if (y > 140) b.classList.add('visible');
     else b.classList.remove('visible');
   };
-  if (window._sellerScrollBackHandler) window.removeEventListener('scroll', window._sellerScrollBackHandler);
+  if (window._sellerScrollBackHandler && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('scroll', window._sellerScrollBackHandler);
+  }
+  if (window._sellerScrollBackFocusInHandler && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('focusin', window._sellerScrollBackFocusInHandler);
+  }
+  if (window._sellerScrollBackFocusOutHandler && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('focusout', window._sellerScrollBackFocusOutHandler);
+  }
   window._sellerScrollBackHandler = onScroll;
-  window.addEventListener('scroll', onScroll, { passive: true });
+  window._sellerScrollBackFocusInHandler = onScroll;
+  window._sellerScrollBackFocusOutHandler = () => {
+    onScroll();
+    setTimeout(onScroll, 0);
+  };
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('scroll', onScroll, { passive: true });
+  }
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('focusin', window._sellerScrollBackFocusInHandler);
+    document.addEventListener('focusout', window._sellerScrollBackFocusOutHandler);
+  }
   onScroll();
 }
 window.handleSellerScrollFloatingBack = handleSellerScrollFloatingBack;
