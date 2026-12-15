@@ -2609,9 +2609,11 @@ td.actions .btn {
   padding: 16px 36px !important;
   min-height: 106px !important;
   display: flex !important;
+  flex-wrap: wrap !important;
   align-items: center !important;
   justify-content: space-between !important;
   gap: 24px !important;
+  max-width: 100% !important;
   position: sticky !important;
   top: 0 !important;
   z-index: 60 !important;
@@ -2642,8 +2644,12 @@ td.actions .btn {
 
 .store-links {
   display: flex !important;
+  flex-wrap: wrap !important;
   gap: 10px !important;
   align-items: center !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
 }
 
 .store-links .store-nav {
@@ -2657,6 +2663,8 @@ td.actions .btn {
   cursor: pointer !important;
   transition: all 0.18s ease !important;
   letter-spacing: -0.01em !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
 }
 
 .store-links .store-nav:hover {
@@ -2678,6 +2686,8 @@ td.actions .btn {
   border: 1px solid rgba(2, 132, 199, 0.28) !important;
   border-radius: 10px !important;
   transition: all 0.2s ease !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
 }
 
 .store-links .store-nav-contact:hover {
@@ -2745,9 +2755,14 @@ td.actions .btn {
     padding: 4px 10px !important;
   }
 
+  .store-links {
+    width: 100% !important;
+    gap: 6px !important;
+  }
+
   .store-links .store-nav {
-    font-size: 15.5px !important;
-    padding: 8px 14px !important;
+    font-size: 14px !important;
+    padding: 7px 11px !important;
   }
 
   .store-actions span {
@@ -2758,6 +2773,18 @@ td.actions .btn {
   .store-actions .cart-button {
     font-size: 15.5px !important;
     padding: 8px 14px !important;
+  }
+}
+
+@media (max-width: 520px) {
+  .store-header {
+    padding: 10px 12px !important;
+    gap: 8px !important;
+  }
+
+  .store-links .store-nav {
+    font-size: 13.5px !important;
+    padding: 6px 10px !important;
   }
 }
 
@@ -9003,6 +9030,23 @@ body[data-role="Motorista"] .mobile-nav .btn.driver-logout-btn,
   background: rgba(253, 94, 2, 0.18) !important;
   border-color: var(--xv-brand-orange, #fd5e02) !important;
   transform: translateY(-1px);
+}
+
+.loginbox .actions.store-auth-switch {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 10px !important;
+  width: 100% !important;
+  margin-top: 8px !important;
+}
+
+.loginbox .actions.store-auth-switch .btn {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
 }
 
 .store-auth-intent-banner {
