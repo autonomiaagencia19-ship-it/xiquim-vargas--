@@ -728,12 +728,67 @@ async function roleRealtimeRefresh(type, payload) {
 }
 function resolveApiUrl(url) { if (!url) return url; if (/^https?:\/\//i.test(url)) return url; const base = (typeof API === 'string' && API) ? API : ((window.location.origin && window.location.origin !== 'null' && !window.location.origin.startsWith('file:')) ? window.location.origin : 'https://xiquim-vargas-erp.onrender.com'); return base.replace(/\/+$/, '') + (url.startsWith('/') ? url : '/' + url); }
 function getAuthPdfUrl(url) { const target = resolveApiUrl(url); try { const full = new URL(target); if (token && !full.searchParams.has('token')) full.searchParams.set('token', token); if (!full.searchParams.has('format')) full.searchParams.set('format', 'pdf'); return full.href } catch (_) { return target + (target.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token || '') + '&format=pdf' } }
-function closePdfViewerModal() { const m = document.getElementById('xvPdfModal'); if (m) m.remove() }
+function closePdfViewerModal() {
+  const m = document.getElementById('xvPdfModal');
+  if (m) m.remove();
+  if (window._xvActivePdfBlobUrl) {
+    try { URL.revokeObjectURL(window._xvActivePdfBlobUrl); } catch (_) { }
+    window._xvActivePdfBlobUrl = null;
+  }
+}
 function printPdfFrame(frameId) { if (window.AndroidApp?.printWebPage) { try { window.AndroidApp.printWebPage(); return } catch (_) { } } const frame = document.getElementById(frameId); if (frame && frame.contentWindow) { try { frame.contentWindow.focus(); frame.contentWindow.print(); return } catch (_) { } } window.print() }
-function openPdfViewerModal(pdfUrl, filename, blob) { closePdfViewerModal(); const blobUrl = blob ? URL.createObjectURL(blob) : pdfUrl; const modal = document.createElement('div'); modal.id = 'xvPdfModal'; modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.85);z-index:999999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;backdrop-filter:blur(4px);'; modal.innerHTML = `<div style="background:#0f172a;border:1px solid #334155;border-radius:12px;width:100%;max-width:900px;height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 25px 50px -12px rgba(0,0,0,0.5);"><div style="padding:12px 16px;background:#1e293b;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"><div style="display:flex;align-items:center;gap:8px;color:#fff;font-weight:700;font-size:15px;"><span>📄</span><span style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${filename || 'Documento PDF'}</span></div><div style="display:flex;gap:8px;align-items:center;"><button type="button" class="btn" style="padding:6px 12px;font-size:13px;background:#fd5e02;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:700;" onclick="printPdfFrame('xvPdfFrame')">🖨️ Imprimir</button><a href="${blobUrl}" download="${filename || 'documento.pdf'}" target="_blank" class="btn" style="padding:6px 12px;font-size:13px;background:#3b82f6;color:#fff;border:none;border-radius:6px;text-decoration:none;font-weight:700;display:inline-flex;align-items:center;">⬇ Baixar</a><button type="button" class="btn" style="padding:6px 12px;font-size:13px;background:#475569;color:#fff;border:none;border-radius:6px;cursor:pointer;" onclick="closePdfViewerModal()">✕ Fechar</button></div></div><div style="flex:1;position:relative;background:#f8fafc;width:100%;height:100%;"><iframe id="xvPdfFrame" src="${blobUrl}" style="width:100%;height:100%;border:none;" title="Visualizador de PDF"></iframe></div></div>`; document.body.appendChild(modal) }
-async function downloadAuthFile(url, filename) { try { const targetUrl = resolveApiUrl(url); const authedUrl = getAuthPdfUrl(targetUrl); if (window.AndroidApp?.openPdf) { try { window.AndroidApp.openPdf(authedUrl, filename || 'documento.pdf') } catch (_) { } } const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); console.log(`[${reqId}] GET ${targetUrl}`); const r = await fetch(targetUrl, { headers: { 'x-request-id': reqId, ...(token ? { authorization: 'Bearer ' + token } : {}) } }); if (!r.ok) throw new Error('Não foi possível abrir o documento'); const b = await r.blob(); openPdfViewerModal(authedUrl, filename, b) } catch (e) { if (window.AndroidApp?.openPdf) { try { window.AndroidApp.openPdf(getAuthPdfUrl(url), filename || 'documento.pdf'); return } catch (_) { } } alert(e.message) } }
+function openPdfViewerModal(pdfUrl, filename, blob) {
+  closePdfViewerModal();
+  const blobUrl = blob ? URL.createObjectURL(blob) : pdfUrl;
+  window._xvActivePdfBlobUrl = blob ? blobUrl : null;
+  const modal = document.createElement('div');
+  modal.id = 'xvPdfModal';
+  modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.85);z-index:999999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;backdrop-filter:blur(4px);';
+  modal.innerHTML = `<div style="background:#0f172a;border:1px solid #334155;border-radius:12px;width:100%;max-width:900px;height:90vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 25px 50px -12px rgba(0,0,0,0.5);"><div style="padding:12px 16px;background:#1e293b;border-bottom:1px solid #334155;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;"><div style="display:flex;align-items:center;gap:8px;color:#fff;font-weight:700;font-size:15px;"><span>📄</span><span style="max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${filename || 'Documento PDF'}</span></div><div style="display:flex;gap:8px;align-items:center;"><button type="button" class="btn" style="padding:6px 12px;font-size:13px;background:#fd5e02;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:700;" onclick="printPdfFrame('xvPdfFrame')">🖨️ Imprimir</button><a href="${blobUrl}" download="${filename || 'documento.pdf'}" target="_blank" class="btn" style="padding:6px 12px;font-size:13px;background:#3b82f6;color:#fff;border:none;border-radius:6px;text-decoration:none;font-weight:700;display:inline-flex;align-items:center;">⬇ Baixar</a><button type="button" class="btn" style="padding:6px 12px;font-size:13px;background:#475569;color:#fff;border:none;border-radius:6px;cursor:pointer;" onclick="closePdfViewerModal()">✕ Fechar</button></div></div><div style="flex:1;position:relative;background:#f8fafc;width:100%;height:100%;"><iframe id="xvPdfFrame" src="${blobUrl}" style="width:100%;height:100%;border:none;" title="Visualizador de PDF"></iframe></div></div>`;
+  document.body.appendChild(modal);
+}
+async function downloadAuthFile(url, filename) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const msg = 'Sem conexão com a internet para baixar o PDF.';
+    if (typeof toastRole === 'function') toastRole(msg, true);
+    else alert(msg);
+    return;
+  }
+  const safeName = filename || 'documento.pdf';
+  const targetUrl = resolveApiUrl(url);
+  const authedUrl = getAuthPdfUrl(targetUrl);
+  if (window.AndroidApp && typeof window.AndroidApp.openPdf === 'function') {
+    try {
+      window.AndroidApp.openPdf(authedUrl, safeName);
+    } catch (e) {
+      const msg = e?.message || 'Não foi possível abrir o PDF no aplicativo.';
+      if (typeof toastRole === 'function') toastRole(msg, true);
+      else alert(msg);
+    }
+    return;
+  }
+  try {
+    const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    console.log(`[${reqId}] GET ${targetUrl}`);
+    const r = await fetch(targetUrl, { headers: { 'x-request-id': reqId, ...(token ? { authorization: 'Bearer ' + token } : {}) } });
+    if (!r.ok) throw new Error('Não foi possível abrir o documento');
+    const b = await r.blob();
+    openPdfViewerModal(authedUrl, safeName, b);
+  } catch (e) {
+    if (typeof toastRole === 'function') toastRole(e.message || 'Não foi possível abrir o documento', true);
+    else alert(e.message);
+  }
+}
 function exportSellerCatalogPdf() { return downloadAuthFile('/api/catalog/export.pdf', 'xiquim-vargas-catalogo.pdf'); }
 window.exportSellerCatalogPdf = exportSellerCatalogPdf;
+function exportSellerPortfolioPdf(mode) {
+  const safeMode = mode === 'noprice' ? 'noprice' : 'client';
+  const filename = safeMode === 'noprice'
+    ? 'portfolio-xiquim-vargas-sem-precos.pdf'
+    : 'portfolio-xiquim-vargas-cliente.pdf';
+  return downloadAuthFile('/api/catalog/portfolio.pdf?mode=' + safeMode, filename);
+}
+window.exportSellerPortfolioPdf = exportSellerPortfolioPdf;
 window._storePendingIntent = window._storePendingIntent || null;
 window._storeAuthBannerMsg = window._storeAuthBannerMsg || '';
 window._storePostAuthCartNoticeHtml = window._storePostAuthCartNoticeHtml || '';
@@ -1329,6 +1384,8 @@ async function seller(tab = null) {
           <button class="btn" style="background:var(--xv-brand-blue,#021d60);color:#fff;border-color:transparent;font-weight:700;" onclick="sellerRefreshHome()">↻ Atualizar</button>
           <button class="btn" onclick="sellerCatalog()">🛒 Catálogo</button>
           <button class="btn" onclick="exportSellerCatalogPdf()">⇩ Exportar catálogo (PDF)</button>
+          <button class="btn" onclick="exportSellerPortfolioPdf('client')">Portfólio (Cliente)</button>
+          <button class="btn" onclick="exportSellerPortfolioPdf('noprice')">Portfólio (Sem Preços)</button>
           <button class="btn" onclick="sellerStock()">📦 Estoque</button>
           <button class="btn" onclick="sellerDashboard()">▦ Painel do mês</button>
           <button class="btn" onclick="sellerOrders()">▣ Pedidos</button>
@@ -1722,7 +1779,7 @@ async function sellerRefreshCrm() {
 }
 window.sellerRefreshCrm = sellerRefreshCrm;
 
-async function sellerCatalog() { captureSellerPortfolioState(); let p, s, cats; try { [p, s, cats] = await Promise.all([api('/api/products'), api('/api/seller/stock'), api('/api/categories')]); await offlinePut('kv', 'sellerCatalogProducts', p.items); await offlinePut('kv', 'sellerCatalogStock', s.items); await offlinePut('kv', 'sellerCategories', cats) } catch (e) { const cp = await offlineGet('kv', 'sellerCatalogProducts'); const cs = await offlineGet('kv', 'sellerCatalogStock'); const ccats = await offlineGet('kv', 'sellerCategories'); if (!cp || !cs || !ccats) throw e; p = { items: cp }; s = { items: cs }; cats = ccats } const sm = new Map(s.items.map(x => [x.id, x])); const products = p.items.map(x => ({ ...x, ...(sm.get(x.id) || {}) })); window.sellerCatalogItems = products; window.sellerCategories = cats.categorias; window.sellerSubcategories = cats.subcategorias; window.sellerCatalogMode = 'DEMO'; window._sellerBackNavLevel = 'CATEGORIES'; window.sellerCurrentCatId = ''; window.sellerCurrentSubId = ''; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Catálogo', `${esc(me.nome)} · Demonstrativo`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Voltar</button><button class="btn primary" onclick="exportSellerCatalogPdf()">⇩ Exportar catálogo completo (PDF)</button></div><div id="sellerCatalogRoot"></div></div></div>`; sellerShowCategories(); initSellerScrollFloatingBack() }
+async function sellerCatalog() { captureSellerPortfolioState(); let p, s, cats; try { [p, s, cats] = await Promise.all([api('/api/products'), api('/api/seller/stock'), api('/api/categories')]); await offlinePut('kv', 'sellerCatalogProducts', p.items); await offlinePut('kv', 'sellerCatalogStock', s.items); await offlinePut('kv', 'sellerCategories', cats) } catch (e) { const cp = await offlineGet('kv', 'sellerCatalogProducts'); const cs = await offlineGet('kv', 'sellerCatalogStock'); const ccats = await offlineGet('kv', 'sellerCategories'); if (!cp || !cs || !ccats) throw e; p = { items: cp }; s = { items: cs }; cats = ccats } const sm = new Map(s.items.map(x => [x.id, x])); const products = p.items.map(x => ({ ...x, ...(sm.get(x.id) || {}) })); window.sellerCatalogItems = products; window.sellerCategories = cats.categorias; window.sellerSubcategories = cats.subcategorias; window.sellerCatalogMode = 'DEMO'; window._sellerBackNavLevel = 'CATEGORIES'; window.sellerCurrentCatId = ''; window.sellerCurrentSubId = ''; document.body.innerHTML = `<div class="mobile-shell"><div class="mobile-content">${mobileHeader('Catálogo', `${esc(me.nome)} · Demonstrativo`)}<div class="mobile-nav" style="margin-top:15px"><button class="btn" onclick="seller()">← Voltar</button><button class="btn primary" onclick="exportSellerCatalogPdf()">⇩ Exportar catálogo completo (PDF)</button><button class="btn" onclick="exportSellerPortfolioPdf('client')">Portfólio (Cliente)</button><button class="btn" onclick="exportSellerPortfolioPdf('noprice')">Portfólio (Sem Preços)</button></div><div id="sellerCatalogRoot"></div></div></div>`; sellerShowCategories(); initSellerScrollFloatingBack() }
 function clearSellerSearchDebounce() {
   if (window._sellerSearchDebounceTimer) {
     clearTimeout(window._sellerSearchDebounceTimer);

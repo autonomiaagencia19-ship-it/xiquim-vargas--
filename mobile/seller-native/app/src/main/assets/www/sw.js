@@ -1,4 +1,4 @@
-const CACHE = 'xv-shell-v1-8-38';
+const CACHE = 'xv-shell-v1-8-39';
 const SHELL = [
   '/',
   '/admin.html',
@@ -7,11 +7,11 @@ const SHELL = [
   '/loja.html',
   '/motorista.html',
   '/styles.css',
-  '/styles.css?v=1.8.38',
+  '/styles.css?v=1.8.39',
   '/app.js',
-  '/app.js?v=1.8.36',
+  '/app.js?v=1.8.39',
   '/role.js',
-  '/role.js?v=1.8.36',
+  '/role.js?v=1.8.39',
   '/assets/institucional/01_Logo_Xiquim_Vargas_HD.png',
   '/assets/brand/logo-online.jpg',
   '/assets/brand/logo-pdv.jpg',
