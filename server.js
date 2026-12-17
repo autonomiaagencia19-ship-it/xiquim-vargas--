@@ -3,7 +3,7 @@ import http from 'node:http'; import crypto from 'node:crypto'; import fs from '
 import { db, one, all, run, tx, id, audit, setAuditCallback, STORAGE } from './src/db.js';
 import { formatBrasiliaDateTime, formatBrasiliaDate, formatBrasiliaTime, getBrasiliaNow, getBrasiliaParts, getBrasiliaIsoDate, getWeekdayFromIso, formatShortBrDate, BRASILIA_TZ } from './src/timezone.js';
 import { normalizeBairroKey, normalizeDayKey, normalizeHolidays, calculateDeliveryForecast, upsertForecastInObservacoes, parseForecastFromObservacoes, preserveForecastOnObsUpdate } from './src/delivery-forecast.js';
-import { getSetupStatus, consumeSetupToken, setupUrl } from './src/setup.js'; import { hashPassword, verifyPassword, sign, auth, requireRole as baseRequireRole } from './src/auth.js'; import { makeOrderPdf, makeCatalogPdf, makeStockPdf, makeLoadingListPdf } from './src/pdf.js'; import { assertString, assertInt, assertMoney, assertEmail, assertEnum, assertCoordinate, slugify } from './src/security.js';
+import { getSetupStatus, consumeSetupToken, setupUrl } from './src/setup.js'; import { hashPassword, verifyPassword, sign, auth, requireRole as baseRequireRole } from './src/auth.js'; import { makeOrderPdf, makeCatalogPdf, makeStockPdf, makeLoadingListPdf } from './src/pdf.js'; import { generatePortfolioPdfFile } from './src/portfolioPdf.js'; import { assertString, assertInt, assertMoney, assertEmail, assertEnum, assertCoordinate, slugify } from './src/security.js';
 import { askAdministrativeAI, getGroqConfig } from './src/ai.js';
 import { calculateRouteSequence } from './src/routing.js';
 const PORT = Number(process.env.PORT || 3000); const publicDir = path.join(process.cwd(), 'public');
@@ -216,6 +216,262 @@ function listCatalogForPdf(q = '') {
   });
   const tableName = massTableId ? (one('SELECT nome FROM tabelas_preco WHERE id=? AND ativo=1', [massTableId])?.nome || null) : null;
   return { items, tableName };
+}
+
+const PORTFOLIO_MODES = ['client', 'noprice', 'editable'];
+const PORTFOLIO_DEBOUNCE_MS = 30_000;
+let portfolioDebounceTimer = null;
+let isGeneratingPortfolio = false;
+let pendingPortfolioRerun = false;
+let portfolioAbortRequested = false;
+let portfolioGenerationPromise = null;
+
+function portfolioExportFile(mode) {
+  return path.join(STORAGE, 'exports', `portfolio-${mode}.pdf`);
+}
+
+function listPortfolioItems() {
+  const massTableId = getActiveMassPriceTableAll();
+  const rows = all(`
+    SELECT
+      p.id,
+      p.nome,
+      p.ativo,
+      COALESCE(p.esgotado, 0) AS esgotado,
+      p.preco_base,
+      p.categoria_id,
+      c.ordem AS categoria_ordem,
+      c.nome AS categoria_nome,
+      (
+        SELECT pr2.preco_promocional
+        FROM promocoes pr2
+        WHERE pr2.produto_id = p.id
+          AND pr2.ativo = 1
+          AND (pr2.inicio IS NULL OR TRIM(pr2.inicio) = '' OR CASE WHEN pr2.inicio LIKE '%Z' THEN datetime(pr2.inicio) <= datetime('now') ELSE datetime(pr2.inicio) <= datetime('now','localtime') END)
+          AND (pr2.termino IS NULL OR TRIM(pr2.termino) = '' OR CASE WHEN pr2.termino LIKE '%Z' THEN datetime(pr2.termino) >= datetime('now') ELSE datetime(pr2.termino) >= datetime('now','localtime') END)
+        ORDER BY pr2.created_at DESC, pr2.id DESC
+        LIMIT 1
+      ) AS promocao_preco
+    FROM produtos p
+    LEFT JOIN categorias c ON c.id = p.categoria_id
+    WHERE p.ativo = 1
+    ORDER BY COALESCE(c.ordem, 999999) ASC, COALESCE(c.nome, '') ASC, p.nome ASC
+  `);
+
+  const wholesaleByProduct = new Map();
+  if (massTableId) {
+    for (const ti of all('SELECT produto_id, preco FROM tabela_preco_itens WHERE tabela_id=?', [massTableId])) {
+      wholesaleByProduct.set(ti.produto_id, Number(ti.preco));
+    }
+  }
+
+  const imageByProduct = new Map();
+  for (const im of all('SELECT produto_id, arquivo_path FROM produto_imagens ORDER BY principal DESC, ordem ASC, created_at ASC')) {
+    if (!imageByProduct.has(im.produto_id) && im.arquivo_path) {
+      imageByProduct.set(im.produto_id, im.arquivo_path);
+    }
+  }
+
+  return rows.map(r => {
+    let imagem_path = null;
+    const rawImg = imageByProduct.get(r.id);
+    if (rawImg) {
+      try {
+        imagem_path = storageAbsolutePath(rawImg);
+      } catch {
+        imagem_path = null;
+      }
+    }
+    return {
+      id: r.id,
+      nome: r.nome,
+      ativo: Number(r.ativo ?? 1),
+      esgotado: Number(r.esgotado ?? 0),
+      categoria_id: r.categoria_id ?? null,
+      categoria_ordem: r.categoria_ordem ?? null,
+      categoria_nome: r.categoria_nome ?? null,
+      preco_base: Number(r.preco_base ?? 0),
+      promocao_preco: r.promocao_preco != null ? Number(r.promocao_preco) : null,
+      preco_tabela: wholesaleByProduct.has(r.id) ? wholesaleByProduct.get(r.id) : null,
+      imagem_path
+    };
+  });
+}
+
+function parsePromoTimestampMs(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const isoCandidate = trimmed.includes('T') ? trimmed : trimmed.replace(' ', 'T');
+  const ms = Date.parse(isoCandidate);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function hasScheduledPromotionTransition(updatedAtIso) {
+  if (!updatedAtIso) return false;
+  const updatedMs = Date.parse(String(updatedAtIso).trim());
+  if (!Number.isFinite(updatedMs)) return false;
+  const nowMs = Date.now();
+  const rows = all(`
+    SELECT inicio, termino
+    FROM promocoes
+    WHERE ativo = 1
+      AND ((inicio IS NOT NULL AND TRIM(inicio) != '') OR (termino IS NOT NULL AND TRIM(termino) != ''))
+  `);
+  for (const r of rows) {
+    const startMs = parsePromoTimestampMs(r.inicio);
+    if (startMs !== null && startMs > updatedMs && startMs <= nowMs) return true;
+    const endMs = parsePromoTimestampMs(r.termino);
+    if (endMs !== null && endMs > updatedMs && endMs <= nowMs) return true;
+  }
+  return false;
+}
+
+function getPortfolioCacheMeta() {
+  const dirtyRow = one("SELECT valor FROM configuracoes WHERE chave='portfolio_pdf_dirty'");
+  const updatedRow = one("SELECT valor FROM configuracoes WHERE chave='portfolio_pdf_updated_at'");
+  return {
+    dirty: dirtyRow?.valor === '1',
+    updatedAt: updatedRow?.valor || null
+  };
+}
+
+function setPortfolioConfig(chave, valor) {
+  run(
+    'INSERT INTO configuracoes(chave,valor,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor, updated_at=CURRENT_TIMESTAMP',
+    [chave, String(valor)]
+  );
+}
+
+function clearPortfolioDebounceTimer() {
+  if (portfolioDebounceTimer) {
+    clearTimeout(portfolioDebounceTimer);
+    portfolioDebounceTimer = null;
+  }
+}
+
+function markPortfolioPdfDirty() {
+  try {
+    setPortfolioConfig('portfolio_pdf_dirty', '1');
+  } catch (e) {
+    console.error('[portfolio-pdf] falha ao marcar dirty:', e.message);
+  }
+  if (isGeneratingPortfolio) {
+    pendingPortfolioRerun = true;
+  }
+  if (process.env.NODE_ENV === 'test' || portfolioAbortRequested) return;
+  clearPortfolioDebounceTimer();
+  portfolioDebounceTimer = setTimeout(() => {
+    portfolioDebounceTimer = null;
+    triggerPortfolioBackgroundRebuild().catch(err => {
+      console.error('[portfolio-pdf] erro no rebuild em background:', err.message);
+    });
+  }, PORTFOLIO_DEBOUNCE_MS);
+  portfolioDebounceTimer.unref();
+}
+
+async function generatePortfolioModesSequential(modes, { markCleanWhenAll = false } = {}) {
+  const exportsDir = path.join(STORAGE, 'exports');
+  fs.mkdirSync(exportsDir, { recursive: true });
+  const items = listPortfolioItems();
+  for (const mode of modes) {
+    if (portfolioAbortRequested) return false;
+    await generatePortfolioPdfFile({
+      items,
+      mode,
+      outputFile: portfolioExportFile(mode),
+      storageDir: STORAGE
+    });
+  }
+  if (!portfolioAbortRequested && markCleanWhenAll && !pendingPortfolioRerun) {
+    setPortfolioConfig('portfolio_pdf_dirty', '0');
+    setPortfolioConfig('portfolio_pdf_updated_at', new Date().toISOString());
+  }
+  return !portfolioAbortRequested;
+}
+
+function triggerPortfolioBackgroundRebuild() {
+  if (portfolioAbortRequested) return Promise.resolve();
+  if (isGeneratingPortfolio) {
+    pendingPortfolioRerun = true;
+    return portfolioGenerationPromise || Promise.resolve();
+  }
+  isGeneratingPortfolio = true;
+  pendingPortfolioRerun = false;
+  const runPromise = (async () => {
+    try {
+      do {
+        pendingPortfolioRerun = false;
+        await generatePortfolioModesSequential(PORTFOLIO_MODES, { markCleanWhenAll: true });
+      } while (pendingPortfolioRerun && !portfolioAbortRequested);
+    } finally {
+      isGeneratingPortfolio = false;
+      portfolioGenerationPromise = null;
+    }
+  })();
+  portfolioGenerationPromise = runPromise;
+  return runPromise;
+}
+
+async function ensurePortfolioPdfReady(requestedMode) {
+  const targetFile = portfolioExportFile(requestedMode);
+
+  while (true) {
+    if (portfolioGenerationPromise) {
+      await portfolioGenerationPromise;
+    }
+    const { dirty, updatedAt } = getPortfolioCacheMeta();
+    const promoTransitioned = hasScheduledPromotionTransition(updatedAt);
+    const fileExists = fs.existsSync(targetFile);
+    if (fileExists && !dirty && !promoTransitioned) {
+      return targetFile;
+    }
+
+    if (isGeneratingPortfolio) {
+      if (portfolioGenerationPromise) await portfolioGenerationPromise;
+      continue;
+    }
+
+    isGeneratingPortfolio = true;
+    pendingPortfolioRerun = false;
+    const invalidateSiblings = dirty || promoTransitioned;
+    const runPromise = (async () => {
+      try {
+        if (invalidateSiblings) {
+          for (const sibling of PORTFOLIO_MODES) {
+            if (sibling === requestedMode) continue;
+            const siblingFile = portfolioExportFile(sibling);
+            try { if (fs.existsSync(siblingFile)) fs.unlinkSync(siblingFile); } catch { }
+          }
+        }
+        await generatePortfolioModesSequential([requestedMode], { markCleanWhenAll: true });
+      } finally {
+        isGeneratingPortfolio = false;
+        portfolioGenerationPromise = null;
+      }
+    })();
+    portfolioGenerationPromise = runPromise;
+    await runPromise;
+
+    if (pendingPortfolioRerun && !portfolioAbortRequested) {
+      continue;
+    }
+
+    if (process.env.NODE_ENV !== 'test' && !portfolioAbortRequested) {
+      const missingSiblings = PORTFOLIO_MODES.filter(m => m !== requestedMode && !fs.existsSync(portfolioExportFile(m)));
+      if (missingSiblings.length > 0 && !portfolioDebounceTimer) {
+        portfolioDebounceTimer = setTimeout(() => {
+          portfolioDebounceTimer = null;
+          triggerPortfolioBackgroundRebuild().catch(err => {
+            console.error('[portfolio-pdf] erro ao aquecer modos restantes:', err.message);
+          });
+        }, 1000);
+        portfolioDebounceTimer.unref();
+      }
+    }
+
+    return targetFile;
+  }
 }
 const DEFAULT_CITY_NAME = 'Governador Valadares';
 const DEFAULT_STATE_UF = 'MG';
@@ -655,9 +911,9 @@ async function route(req, res) {
     if (method === 'GET' && p === '/api/dashboard/product-sales') { const user = requireRole(req, ['admin']); const qStr = (u.searchParams.get('q') || '').trim(); const periodoParam = u.searchParams.get('periodo') || 'geral'; const dtInicio = u.searchParams.get('inicio'); const dtFim = u.searchParams.get('fim'); let dateCond = ''; if (dtInicio && dtFim && /^\d{4}-\d{2}-\d{2}$/.test(dtInicio) && /^\d{4}-\d{2}-\d{2}$/.test(dtFim)) { dateCond = `AND date(ped.created_at, 'localtime') >= '${dtInicio}' AND date(ped.created_at, 'localtime') <= '${dtFim}'`; } else if (dtInicio && /^\d{4}-\d{2}-\d{2}$/.test(dtInicio)) { dateCond = `AND date(ped.created_at, 'localtime') >= '${dtInicio}'`; } else if (dtFim && /^\d{4}-\d{2}-\d{2}$/.test(dtFim)) { dateCond = `AND date(ped.created_at, 'localtime') <= '${dtFim}'`; } else if (periodoParam === 'semanal') { dateCond = "AND ped.created_at >= datetime('now', '-7 days', 'localtime')"; } else if (periodoParam === 'mensal') { dateCond = "AND ped.created_at >= datetime('now', '-30 days', 'localtime')"; } let items = all(`SELECT p.id, p.nome, p.sku, p.codigo_barras, p.marca, p.descricao, c.nome categoria_nome, s.nome subcategoria_nome, p.preco_base, COALESCE((SELECT '/media/product-images/'||img.produto_id||'/'||img.id||CASE WHEN img.mime_type='image/png' THEN '.png' WHEN img.mime_type='image/webp' THEN '.webp' ELSE '.jpg' END FROM produto_imagens img WHERE img.produto_id=p.id AND img.principal=1 ORDER BY img.ordem LIMIT 1), p.foto_url) foto_url, COALESCE(sales.total_vendido, 0) as total_vendido, COALESCE(sales.total_receita, 0) as total_receita FROM produtos p LEFT JOIN categorias c ON c.id=p.categoria_id LEFT JOIN subcategorias s ON s.id=p.subcategoria_id LEFT JOIN (SELECT pi.produto_id, SUM(pi.quantidade) as total_vendido, ROUND(SUM(pi.subtotal), 2) as total_receita FROM pedido_itens pi JOIN pedidos ped ON ped.id = pi.pedido_id WHERE ped.cancelled_at IS NULL ${dateCond} GROUP BY pi.produto_id) sales ON sales.produto_id = p.id WHERE p.ativo = 1 ORDER BY total_vendido DESC, p.nome ASC`); if (qStr) items = items.filter(item => productMatchesQuery(item, qStr)); items = items.slice(0, 60); return send(res, 200, { items, periodo: periodoParam, inicio: dtInicio || null, fim: dtFim || null, q: qStr }) }
     if (method === 'GET' && p === '/api/dashboard') { const user = requireRole(req, ['admin']); const q = (sql) => one(sql)?.n || 0; const dtInicio = u.searchParams.get('inicio'); const dtFim = u.searchParams.get('fim'); const periodoParam = u.searchParams.get('periodo'); let dateCondPed = ''; let dateCondPedGeneric = ''; if (dtInicio && dtFim && /^\d{4}-\d{2}-\d{2}$/.test(dtInicio) && /^\d{4}-\d{2}-\d{2}$/.test(dtFim)) { dateCondPed = `AND date(ped.created_at, 'localtime') >= '${dtInicio}' AND date(ped.created_at, 'localtime') <= '${dtFim}'`; dateCondPedGeneric = `AND date(created_at, 'localtime') >= '${dtInicio}' AND date(created_at, 'localtime') <= '${dtFim}'`; } else if (periodoParam === 'semanal') { dateCondPed = "AND ped.created_at >= datetime('now', '-7 days', 'localtime')"; dateCondPedGeneric = "AND created_at >= datetime('now', '-7 days', 'localtime')"; } else if (periodoParam === 'mensal') { dateCondPed = "AND ped.created_at >= datetime('now', '-30 days', 'localtime')"; dateCondPedGeneric = "AND created_at >= datetime('now', '-30 days', 'localtime')"; } const getTopProdutos = (dateCond) => all(`SELECT p.id, p.nome, p.sku, COALESCE((SELECT '/media/product-images/'||img.produto_id||'/'||img.id||CASE WHEN img.mime_type='image/png' THEN '.png' WHEN img.mime_type='image/webp' THEN '.webp' ELSE '.jpg' END FROM produto_imagens img WHERE img.produto_id=p.id AND img.principal=1 ORDER BY img.ordem LIMIT 1),p.foto_url) foto_url, SUM(pi.quantidade) as total_vendido, SUM(pi.subtotal) as total_receita FROM pedido_itens pi JOIN pedidos ped ON ped.id = pi.pedido_id JOIN produtos p ON p.id = pi.produto_id WHERE ped.cancelled_at IS NULL ${dateCond} GROUP BY p.id, p.nome, p.sku, p.foto_url ORDER BY total_vendido DESC LIMIT 20`); const getVendasPorOrigem = (dateCond) => all(`SELECT origem, COUNT(id) as pedidos, COALESCE(SUM(total),0) as faturamento FROM pedidos WHERE cancelled_at IS NULL ${dateCond} GROUP BY origem`); const topProdutosGeral = getTopProdutos(''); const topProdutosSemanal = getTopProdutos("AND ped.created_at >= datetime('now', '-7 days', 'localtime')"); const topProdutosMensal = getTopProdutos("AND ped.created_at >= datetime('now', '-30 days', 'localtime')"); const vendasPorOrigemGeral = getVendasPorOrigem(''); const vendasPorOrigemSemanal = getVendasPorOrigem("AND created_at >= datetime('now', '-7 days', 'localtime')"); const vendasPorOrigemMensal = getVendasPorOrigem("AND created_at >= datetime('now', '-30 days', 'localtime')"); const vendasPorOrigem = dateCondPedGeneric ? getVendasPorOrigem(dateCondPedGeneric) : vendasPorOrigemGeral; const topProdutos = dateCondPed ? getTopProdutos(dateCondPed) : topProdutosGeral; const lucroRow = one(`SELECT ROUND(COALESCE(SUM(pi.subtotal - (pi.quantidade * COALESCE(NULLIF(pi.custo_unitario_aplicado,0), pr.preco_custo, 0))),0),2) n FROM pedido_itens pi JOIN pedidos ped ON ped.id = pi.pedido_id JOIN produtos pr ON pr.id = pi.produto_id WHERE ped.cancelled_at IS NULL AND ped.status='CONCLUIDO' ${dateCondPed}`); const lucroReal = Number(lucroRow?.n || 0); const faturamento = q(`SELECT COALESCE(SUM(total),0) n FROM pedidos WHERE cancelled_at IS NULL AND status='CONCLUIDO' ${dateCondPedGeneric}`); const concluidos = q(`SELECT COUNT(*) n FROM pedidos WHERE cancelled_at IS NULL AND status='CONCLUIDO' ${dateCondPedGeneric}`); return send(res, 200, { pedidosHoje: q("SELECT COUNT(*) n FROM pedidos WHERE cancelled_at IS NULL AND date(created_at)=date('now','localtime')"), pendentes: q("SELECT COUNT(*) n FROM pedidos WHERE cancelled_at IS NULL AND status='PENDENTE'"), separacao: q("SELECT COUNT(*) n FROM pedidos WHERE cancelled_at IS NULL AND status='SEPARACAO'"), rota: q("SELECT COUNT(*) n FROM pedidos WHERE cancelled_at IS NULL AND status='ROTA'"), concluidos, faturamento, lucroReal, produtos: q("SELECT COUNT(*) n FROM produtos WHERE ativo=1"), criticos: q("SELECT COUNT(*) n FROM estoque e JOIN produtos p ON p.id=e.produto_id WHERE p.ativo=1 AND e.quantidade_disponivel<=e.estoque_minimo"), clientes: q("SELECT COUNT(*) n FROM clientes WHERE ativo=1 AND id!='CLIENTE-BALCAO'"), vendedores: q("SELECT COUNT(*) n FROM usuarios WHERE role='seller' AND ativo=1"), topProdutos, topProdutosPeriodos: { geral: topProdutosGeral, semanal: topProdutosSemanal, mensal: topProdutosMensal }, vendasPorOrigem, vendasPorOrigemPeriodos: { geral: vendasPorOrigemGeral, semanal: vendasPorOrigemSemanal, mensal: vendasPorOrigemMensal }, periodo: periodoParam || 'geral', inicio: dtInicio || null, fim: dtFim || null }) }
     if (method === 'GET' && p === '/api/products') { const user = requireRole(req, ['admin', 'seller', 'cashier', 'driver', 'web_client']); const q = u.searchParams.get('q') || ''; let clienteId = u.searchParams.get('cliente_id') || null; if (clienteId && !visibleClient(user, clienteId)) throw Object.assign(new Error('Cliente fora do escopo'), { status: 403 }); let fallbackTableId = null; if (!clienteId) { if (user.role === 'web_client') clienteId = one('SELECT cliente_id FROM usuario_clientes WHERE usuario_id=?', [user.sub])?.cliente_id || null; else if (user.role === 'cashier') clienteId = 'CLIENTE-BALCAO'; else if (user.role === 'seller') fallbackTableId = one("SELECT COALESCE(tabela_preco_massa_id,tabela_preco_id) tid FROM clientes WHERE vendedor_id=? AND ativo=1 AND COALESCE(tabela_preco_massa_id,tabela_preco_id) IS NOT NULL LIMIT 1", [user.sub])?.tid || getActiveMassPriceTableAll(); } const items = listProducts(q, clienteId, fallbackTableId); return send(res, 200, { items, page: 1, limit: items.length, total: items.length }) }
-    if (method === 'POST' && p === '/api/products') { const user = requireRole(req, ['admin']); const b = await body(req); assertString(b.nome, 'Nome', { max: 180 }); if (b.sku != null && String(b.sku).trim() !== '') assertString(String(b.sku), 'SKU', { max: 80 }); const preco = assertMoney(b.preco_base ?? 0, 'Preço'); if (preco <= 0) throw Object.assign(new Error('O preço deve ser maior que zero'), { status: 400 }); const custo = b.preco_custo != null && b.preco_custo !== '' ? assertMoney(b.preco_custo, 'Preço de custo') : 0; if (b.codigo_barras != null && String(b.codigo_barras).trim() !== '') assertString(String(b.codigo_barras), 'Código de barras', { max: 80 }); if (b.categoria_id && !one('SELECT id FROM categorias WHERE id=? AND ativo=1', [b.categoria_id])) throw Object.assign(new Error('Categoria inválida'), { status: 400 }); if (b.subcategoria_id && !one('SELECT id FROM subcategorias WHERE id=? AND categoria_id=? AND ativo=1', [b.subcategoria_id, b.categoria_id])) throw Object.assign(new Error('Subcategoria incompatível com a categoria'), { status: 400 }); const pid = id(); tx(() => { run(`INSERT INTO produtos(id,nome,sku,codigo_barras,marca,sabor,tamanho,unidade,descricao,foto_url,categoria_id,subcategoria_id,preco_base,preco_custo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [pid, b.nome.trim(), (b.sku == null || String(b.sku).trim() === '' ? null : String(b.sku).trim()), b.codigo_barras == null || String(b.codigo_barras).trim() === '' ? null : String(b.codigo_barras).trim(), b.marca || null, b.sabor || null, b.tamanho || null, b.unidade || 'UN', b.descricao || null, b.foto_url || null, b.categoria_id || null, b.subcategoria_id || null, preco, custo]); run('INSERT INTO estoque(produto_id,quantidade_disponivel,quantidade_reservada,estoque_minimo) VALUES(?,0,0,0)', [pid]); if (custo > 0) { setProductCost(pid, custo, 'INICIAL', null, 'Custo inicial informado no cadastro', user.sub); } audit({ userId: user.sub, action: 'CREATE_PRODUCT', entity: 'produto', entityId: pid, after: one('SELECT * FROM produtos WHERE id=?', [pid]) }) }); return send(res, 201, { item: one('SELECT * FROM produtos WHERE id=?', [pid]) }) }
+    if (method === 'POST' && p === '/api/products') { const user = requireRole(req, ['admin']); const b = await body(req); assertString(b.nome, 'Nome', { max: 180 }); if (b.sku != null && String(b.sku).trim() !== '') assertString(String(b.sku), 'SKU', { max: 80 }); const preco = assertMoney(b.preco_base ?? 0, 'Preço'); if (preco <= 0) throw Object.assign(new Error('O preço deve ser maior que zero'), { status: 400 }); const custo = b.preco_custo != null && b.preco_custo !== '' ? assertMoney(b.preco_custo, 'Preço de custo') : 0; if (b.codigo_barras != null && String(b.codigo_barras).trim() !== '') assertString(String(b.codigo_barras), 'Código de barras', { max: 80 }); if (b.categoria_id && !one('SELECT id FROM categorias WHERE id=? AND ativo=1', [b.categoria_id])) throw Object.assign(new Error('Categoria inválida'), { status: 400 }); if (b.subcategoria_id && !one('SELECT id FROM subcategorias WHERE id=? AND categoria_id=? AND ativo=1', [b.subcategoria_id, b.categoria_id])) throw Object.assign(new Error('Subcategoria incompatível com a categoria'), { status: 400 }); const pid = id(); tx(() => { run(`INSERT INTO produtos(id,nome,sku,codigo_barras,marca,sabor,tamanho,unidade,descricao,foto_url,categoria_id,subcategoria_id,preco_base,preco_custo) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [pid, b.nome.trim(), (b.sku == null || String(b.sku).trim() === '' ? null : String(b.sku).trim()), b.codigo_barras == null || String(b.codigo_barras).trim() === '' ? null : String(b.codigo_barras).trim(), b.marca || null, b.sabor || null, b.tamanho || null, b.unidade || 'UN', b.descricao || null, b.foto_url || null, b.categoria_id || null, b.subcategoria_id || null, preco, custo]); run('INSERT INTO estoque(produto_id,quantidade_disponivel,quantidade_reservada,estoque_minimo) VALUES(?,0,0,0)', [pid]); if (custo > 0) { setProductCost(pid, custo, 'INICIAL', null, 'Custo inicial informado no cadastro', user.sub); } audit({ userId: user.sub, action: 'CREATE_PRODUCT', entity: 'produto', entityId: pid, after: one('SELECT * FROM produtos WHERE id=?', [pid]) }) }); markPortfolioPdfDirty(); return send(res, 201, { item: one('SELECT * FROM produtos WHERE id=?', [pid]) }) }
     if (method === 'POST' && p.match(/^\/api\/products\/[^/]+\/sold-out$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const before = one('SELECT * FROM produtos WHERE id=? AND ativo=1', [pid]); if (!before) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); const b = await body(req); const flag = b.esgotado === false || b.esgotado === 0 || b.esgotado === '0' ? 0 : 1; run('UPDATE produtos SET esgotado=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [flag, pid]); const after = one('SELECT * FROM produtos WHERE id=?', [pid]); audit({ userId: user.sub, action: flag ? 'MARK_PRODUCT_SOLD_OUT' : 'UNMARK_PRODUCT_SOLD_OUT', entity: 'produto', entityId: pid, before, after }); return send(res, 200, { item: after }) }
-    if (method === 'DELETE' && p.match(/^\/api\/products\/[^/]+$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const before = one('SELECT * FROM produtos WHERE id=? AND ativo=1', [pid]); if (!before) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); tx(() => { run("UPDATE produtos SET ativo=0,sku=sku||'-EXCLUIDO-'||substr(id,1,8),codigo_barras=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?", [pid]); run('UPDATE promocoes SET ativo=0,updated_at=CURRENT_TIMESTAMP WHERE produto_id=?', [pid]); audit({ userId: user.sub, action: 'DELETE_PRODUCT', entity: 'produto', entityId: pid, before, after: one('SELECT * FROM produtos WHERE id=?', [pid]) }) }); return send(res, 200, { ok: true }) }
+    if (method === 'DELETE' && p.match(/^\/api\/products\/[^/]+$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const before = one('SELECT * FROM produtos WHERE id=? AND ativo=1', [pid]); if (!before) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); tx(() => { run("UPDATE produtos SET ativo=0,sku=sku||'-EXCLUIDO-'||substr(id,1,8),codigo_barras=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?", [pid]); run('UPDATE promocoes SET ativo=0,updated_at=CURRENT_TIMESTAMP WHERE produto_id=?', [pid]); audit({ userId: user.sub, action: 'DELETE_PRODUCT', entity: 'produto', entityId: pid, before, after: one('SELECT * FROM produtos WHERE id=?', [pid]) }) }); markPortfolioPdfDirty(); return send(res, 200, { ok: true }) }
     if (method === 'PUT' && p.startsWith('/api/products/')) {
       const user = requireRole(req, ['admin']); const pid = p.split('/').pop(); const before = one('SELECT * FROM produtos WHERE id=?', [pid]); if (!before) throw Object.assign(new Error('Produto não encontrado'), { status: 404 });
       const b = await body(req);
@@ -679,7 +935,7 @@ async function route(req, res) {
           setProductCost(pid, novoCusto, 'AJUSTE_MANUAL', null, b.motivo_custo || 'Ajuste manual de custo no cadastro', user.sub);
         }
       });
-      const after = one('SELECT * FROM produtos WHERE id=?', [pid]); audit({ userId: user.sub, action: 'UPDATE_PRODUCT', entity: 'produto', entityId: pid, before, after }); return send(res, 200, { item: after })
+      const after = one('SELECT * FROM produtos WHERE id=?', [pid]); audit({ userId: user.sub, action: 'UPDATE_PRODUCT', entity: 'produto', entityId: pid, before, after }); markPortfolioPdfDirty(); return send(res, 200, { item: after })
     }
 
     if (method === 'GET' && p === '/api/seller/stock') { const user = requireRole(req, ['seller', 'admin']); const q = u.searchParams.get('q') || ''; return send(res, 200, { items: listStock(q).map(x => ({ id: x.id, nome: x.nome, sku: x.sku, codigo_barras: x.codigo_barras, marca: x.marca, categoria_nome: x.categoria_nome, subcategoria_nome: x.subcategoria_nome, descricao: x.descricao, quantidade_disponivel: x.quantidade_disponivel, esgotado: Number(x.esgotado || 0) })) }) }
@@ -772,14 +1028,41 @@ async function route(req, res) {
     if (method === 'PATCH' && p === '/api/seller/personal-route/toggle') { const user = requireRole(req, ['seller', 'admin']); const b = await body(req); const prev = getSellerPersonalRoute(user.sub); if (!prev) throw Object.assign(new Error('Nenhuma rota programada encontrada para este vendedor'), { status: 404 }); const now = new Date().toISOString(); const next = { ...prev, active: Boolean(b.active), updated_at: now }; run("INSERT INTO configuracoes(chave,valor) VALUES(?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor,updated_at=CURRENT_TIMESTAMP", [sellerRouteCurrentKey(user.sub), JSON.stringify(next)]); audit({ userId: user.sub, action: 'TOGGLE_SELLER_PERSONAL_SCHEDULE', entity: 'vendedor_agenda', entityId: user.sub, before: prev, after: next }); broadcastEvent('seller_routes_changed', { vendedor_id: user.sub }); return send(res, 200, { ok: true, current: next }) }
     if (method === 'GET' && p === '/api/admin/seller-routes') { requireRole(req, ['admin']); const sellers = all("SELECT id,nome,email,telefone FROM usuarios WHERE role='seller' AND ativo=1 ORDER BY nome"); const items = sellers.map(s => ({ ...s, current: getSellerPersonalRoute(s.id), history_count: getSellerRouteHistory(s.id).length })); return send(res, 200, { items }) }
     if (method === 'GET' && p.startsWith('/api/admin/seller-routes/') && p.endsWith('/history')) { requireRole(req, ['admin']); const vid = p.split('/')[4]; const seller = one("SELECT id,nome,email,telefone,role,ativo FROM usuarios WHERE id=? AND role='seller'", [vid]); if (!seller) throw Object.assign(new Error('Vendedor não encontrado'), { status: 404 }); const history = getSellerRouteHistory(vid).slice().sort((a, b) => String(b.ended_at || b.started_at || '').localeCompare(String(a.ended_at || a.started_at || ''))); return send(res, 200, { seller, current: getSellerPersonalRoute(vid), history }) }
-    if (method === 'POST' && p.match(/^\/api\/products\/[^/]+\/images$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; if (!one('SELECT id FROM produtos WHERE id=?', [pid])) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); const b = await body(req, 12 * 1024 * 1024); if (!b.data_url?.startsWith('data:image/')) throw Object.assign(new Error('Imagem inválida'), { status: 400 }); const m = b.data_url.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i); if (!m) throw Object.assign(new Error('Formato permitido: PNG, JPG ou WEBP'), { status: 400 }); const raw = Buffer.from(m[2], 'base64'); if (raw.length > 8 * 1024 * 1024) throw Object.assign(new Error('Imagem excede 8 MB'), { status: 413 }); const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase(); const dir = path.join(STORAGE, 'product-images', pid); fs.mkdirSync(dir, { recursive: true }); const iid = id(); const file = path.join(dir, `${iid}.${ext}`); fs.writeFileSync(file, raw); if (b.substituir_imagem_id) { const oldIm = one('SELECT * FROM produto_imagens WHERE id=? AND produto_id=?', [b.substituir_imagem_id, pid]); if (oldIm) { run('DELETE FROM produto_imagens WHERE id=?', [oldIm.id]); try { const oldExt = path.extname(oldIm.arquivo_path).slice(1).toLowerCase(); const safeOld = path.resolve(STORAGE, 'product-images', pid, `${oldIm.id}.${oldExt}`); const imageRoot = path.resolve(STORAGE, 'product-images') + path.sep; if (safeOld.startsWith(imageRoot) && fs.existsSync(safeOld)) fs.unlinkSync(safeOld) } catch { } } } const isPrincipal = b.principal === true || b.principal === 1 || b.principal === '1' || !one('SELECT id FROM produto_imagens WHERE produto_id=?', [pid]); if (isPrincipal) { run('UPDATE produto_imagens SET principal=0 WHERE produto_id=?', [pid]) } run('INSERT INTO produto_imagens(id,produto_id,arquivo_path,mime_type,tamanho_bytes,principal,ordem) VALUES(?,?,?,?,?,?,?)', [iid, pid, storageRelativePath(file), `image/${m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase()}`, raw.length, isPrincipal ? 1 : 0, Date.now()]); if (isPrincipal) { run('UPDATE produtos SET foto_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [`/media/product-images/${pid}/${iid}.${ext}`, pid]) } audit({ userId: user.sub, action: 'UPLOAD_PRODUCT_IMAGE', entity: 'produto', entityId: pid, after: { image_id: iid, size: raw.length, principal: isPrincipal } }); broadcastEvent('products_changed', { id: pid, action: 'IMAGE_UPDATED' }); return send(res, 201, { item: { id: iid, url: `/media/product-images/${pid}/${iid}.${ext}`, principal: isPrincipal } }) }
+    if (method === 'POST' && p.match(/^\/api\/products\/[^/]+\/images$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; if (!one('SELECT id FROM produtos WHERE id=?', [pid])) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); const b = await body(req, 12 * 1024 * 1024); if (!b.data_url?.startsWith('data:image/')) throw Object.assign(new Error('Imagem inválida'), { status: 400 }); const m = b.data_url.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i); if (!m) throw Object.assign(new Error('Formato permitido: PNG, JPG ou WEBP'), { status: 400 }); const raw = Buffer.from(m[2], 'base64'); if (raw.length > 8 * 1024 * 1024) throw Object.assign(new Error('Imagem excede 8 MB'), { status: 413 }); const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase(); const dir = path.join(STORAGE, 'product-images', pid); fs.mkdirSync(dir, { recursive: true }); const iid = id(); const file = path.join(dir, `${iid}.${ext}`); fs.writeFileSync(file, raw); if (b.substituir_imagem_id) { const oldIm = one('SELECT * FROM produto_imagens WHERE id=? AND produto_id=?', [b.substituir_imagem_id, pid]); if (oldIm) { run('DELETE FROM produto_imagens WHERE id=?', [oldIm.id]); try { const oldExt = path.extname(oldIm.arquivo_path).slice(1).toLowerCase(); const safeOld = path.resolve(STORAGE, 'product-images', pid, `${oldIm.id}.${oldExt}`); const imageRoot = path.resolve(STORAGE, 'product-images') + path.sep; if (safeOld.startsWith(imageRoot) && fs.existsSync(safeOld)) fs.unlinkSync(safeOld) } catch { } } } const isPrincipal = b.principal === true || b.principal === 1 || b.principal === '1' || !one('SELECT id FROM produto_imagens WHERE produto_id=?', [pid]); if (isPrincipal) { run('UPDATE produto_imagens SET principal=0 WHERE produto_id=?', [pid]) } run('INSERT INTO produto_imagens(id,produto_id,arquivo_path,mime_type,tamanho_bytes,principal,ordem) VALUES(?,?,?,?,?,?,?)', [iid, pid, storageRelativePath(file), `image/${m[1].toLowerCase() === 'jpg' ? 'jpeg' : m[1].toLowerCase()}`, raw.length, isPrincipal ? 1 : 0, Date.now()]); if (isPrincipal) { run('UPDATE produtos SET foto_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [`/media/product-images/${pid}/${iid}.${ext}`, pid]) } audit({ userId: user.sub, action: 'UPLOAD_PRODUCT_IMAGE', entity: 'produto', entityId: pid, after: { image_id: iid, size: raw.length, principal: isPrincipal } }); broadcastEvent('products_changed', { id: pid, action: 'IMAGE_UPDATED' }); markPortfolioPdfDirty(); return send(res, 201, { item: { id: iid, url: `/media/product-images/${pid}/${iid}.${ext}`, principal: isPrincipal } }) }
     if (method === 'GET' && p.match(/^\/api\/products\/[^/]+\/images$/)) { requireRole(req, ['admin']); const pid = p.split('/')[3]; return send(res, 200, { items: all('SELECT id,mime_type,tamanho_bytes,principal,ordem,created_at,arquivo_path FROM produto_imagens WHERE produto_id=? ORDER BY principal DESC,ordem,created_at', [pid]).map(x => ({ ...x, url: `/media/product-images/${pid}/${x.id}.${path.extname(x.arquivo_path).slice(1)}` })) }) }
-    if (method === 'POST' && p.match(/^\/api\/product-images\/[^/]+\/set-primary$/)) { const user = requireRole(req, ['admin']); const iid = p.split('/')[3]; const im = one('SELECT * FROM produto_imagens WHERE id=?', [iid]); if (!im) throw Object.assign(new Error('Imagem não encontrada'), { status: 404 }); const ext = path.extname(im.arquivo_path).slice(1).toLowerCase(); run('UPDATE produto_imagens SET principal=0 WHERE produto_id=?', [im.produto_id]); run('UPDATE produto_imagens SET principal=1 WHERE id=?', [iid]); run('UPDATE produtos SET foto_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [`/media/product-images/${im.produto_id}/${iid}.${ext}`, im.produto_id]); audit({ userId: user.sub, action: 'SET_PRIMARY_PRODUCT_IMAGE', entity: 'produto', entityId: im.produto_id, after: { image_id: iid } }); broadcastEvent('products_changed', { id: im.produto_id, action: 'IMAGE_PRIMARY_CHANGED' }); return send(res, 200, { ok: true, foto_url: `/media/product-images/${im.produto_id}/${iid}.${ext}` }) }
-    if (method === 'DELETE' && p.match(/^\/api\/product-images\/[^/]+$/)) { const user = requireRole(req, ['admin']); const iid = p.split('/')[3]; const im = one('SELECT * FROM produto_imagens WHERE id=?', [iid]); if (!im) throw Object.assign(new Error('Imagem não encontrada'), { status: 404 }); run('DELETE FROM produto_imagens WHERE id=?', [iid]); try { const ext = path.extname(im.arquivo_path).slice(1).toLowerCase(); const safeImage = path.resolve(STORAGE, 'product-images', im.produto_id, `${im.id}.${ext}`); const imageRoot = path.resolve(STORAGE, 'product-images') + path.sep; if (safeImage.startsWith(imageRoot)) fs.unlinkSync(safeImage) } catch { }; if (im.principal) { const next = one('SELECT * FROM produto_imagens WHERE produto_id=? ORDER BY ordem,created_at LIMIT 1', [im.produto_id]); run('UPDATE produtos SET foto_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [next ? `/media/product-images/${im.produto_id}/${next.id}.${path.extname(next.arquivo_path).slice(1)}` : null, im.produto_id]); if (next) run('UPDATE produto_imagens SET principal=1 WHERE id=?', [next.id]) } else { run('UPDATE produtos SET updated_at=CURRENT_TIMESTAMP WHERE id=?', [im.produto_id]) } audit({ userId: user.sub, action: 'DELETE_PRODUCT_IMAGE', entity: 'produto', entityId: im.produto_id, before: { image_id: iid } }); broadcastEvent('products_changed', { id: im.produto_id, action: 'IMAGE_DELETED' }); return send(res, 200, { ok: true }) }
-    if (method === 'POST' && p.match(/^\/api\/products\/[^/]+\/promotions$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const prod = one('SELECT id, nome, preco_base FROM produtos WHERE id=? AND ativo=1', [pid]); if (!prod) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); const b = await body(req); assertString(b.nome || 'Promoção', 'Nome', { max: 120 }); const price = assertMoney(b.preco_promocional, 'Preço promocional'); if (price <= 0) throw Object.assign(new Error('O preço promocional deve ser maior que zero'), { status: 400 }); const promoNome = String(b.nome || 'Oferta especial').trim(); const inicioVal = b.inicio && String(b.inicio).trim() ? String(b.inicio).trim() : null; const terminoVal = b.termino && String(b.termino).trim() ? String(b.termino).trim() : null; const x = id(); tx(() => { run('UPDATE promocoes SET ativo=0, updated_at=CURRENT_TIMESTAMP WHERE produto_id=? AND ativo=1', [pid]); run('INSERT INTO promocoes(id,produto_id,nome,preco_promocional,inicio,termino,ativo) VALUES(?,?,?,?,?,?,1)', [x, pid, promoNome, price, inicioVal, terminoVal]); audit({ userId: user.sub, action: 'UPDATE_PRODUCT_PROMOTION', entity: 'promocao', entityId: x, after: one('SELECT * FROM promocoes WHERE id=?', [x]) }) }); broadcastEvent('products_changed', { id: pid, action: 'PROMOTION_UPDATED' }); broadcastEvent('prices_changed', { id: pid }); return send(res, 201, { item: one('SELECT * FROM promocoes WHERE id=?', [x]) }) }
-    if (method === 'DELETE' && p.match(/^\/api\/products\/[^/]+\/promotions?$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const prod = one('SELECT id, nome, preco_base FROM produtos WHERE id=?', [pid]); if (!prod) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); const activeRows = all('SELECT * FROM promocoes WHERE produto_id=? AND ativo=1', [pid]); tx(() => { run('UPDATE promocoes SET ativo=0, updated_at=CURRENT_TIMESTAMP WHERE produto_id=? AND ativo=1', [pid]); audit({ userId: user.sub, action: 'CANCEL_PRODUCT_PROMOTION', entity: 'produto', entityId: pid, before: { promocoes_ativas: activeRows }, after: { preco_base: prod.preco_base } }) }); broadcastEvent('products_changed', { id: pid, action: 'PROMOTION_CANCELLED' }); broadcastEvent('prices_changed', { id: pid }); return send(res, 200, { ok: true, canceladas: activeRows.length, preco_base: Number(prod.preco_base) }) }
+    if (method === 'POST' && p.match(/^\/api\/product-images\/[^/]+\/set-primary$/)) { const user = requireRole(req, ['admin']); const iid = p.split('/')[3]; const im = one('SELECT * FROM produto_imagens WHERE id=?', [iid]); if (!im) throw Object.assign(new Error('Imagem não encontrada'), { status: 404 }); const ext = path.extname(im.arquivo_path).slice(1).toLowerCase(); run('UPDATE produto_imagens SET principal=0 WHERE produto_id=?', [im.produto_id]); run('UPDATE produto_imagens SET principal=1 WHERE id=?', [iid]); run('UPDATE produtos SET foto_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [`/media/product-images/${im.produto_id}/${iid}.${ext}`, im.produto_id]); audit({ userId: user.sub, action: 'SET_PRIMARY_PRODUCT_IMAGE', entity: 'produto', entityId: im.produto_id, after: { image_id: iid } }); broadcastEvent('products_changed', { id: im.produto_id, action: 'IMAGE_PRIMARY_CHANGED' }); markPortfolioPdfDirty(); return send(res, 200, { ok: true, foto_url: `/media/product-images/${im.produto_id}/${iid}.${ext}` }) }
+    if (method === 'DELETE' && p.match(/^\/api\/product-images\/[^/]+$/)) { const user = requireRole(req, ['admin']); const iid = p.split('/')[3]; const im = one('SELECT * FROM produto_imagens WHERE id=?', [iid]); if (!im) throw Object.assign(new Error('Imagem não encontrada'), { status: 404 }); run('DELETE FROM produto_imagens WHERE id=?', [iid]); try { const ext = path.extname(im.arquivo_path).slice(1).toLowerCase(); const safeImage = path.resolve(STORAGE, 'product-images', im.produto_id, `${im.id}.${ext}`); const imageRoot = path.resolve(STORAGE, 'product-images') + path.sep; if (safeImage.startsWith(imageRoot)) fs.unlinkSync(safeImage) } catch { }; if (im.principal) { const next = one('SELECT * FROM produto_imagens WHERE produto_id=? ORDER BY ordem,created_at LIMIT 1', [im.produto_id]); run('UPDATE produtos SET foto_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [next ? `/media/product-images/${im.produto_id}/${next.id}.${path.extname(next.arquivo_path).slice(1)}` : null, im.produto_id]); if (next) run('UPDATE produto_imagens SET principal=1 WHERE id=?', [next.id]) } else { run('UPDATE produtos SET updated_at=CURRENT_TIMESTAMP WHERE id=?', [im.produto_id]) } audit({ userId: user.sub, action: 'DELETE_PRODUCT_IMAGE', entity: 'produto', entityId: im.produto_id, before: { image_id: iid } }); broadcastEvent('products_changed', { id: im.produto_id, action: 'IMAGE_DELETED' }); markPortfolioPdfDirty(); return send(res, 200, { ok: true }) }
+    if (method === 'POST' && p.match(/^\/api\/products\/[^/]+\/promotions$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const prod = one('SELECT id, nome, preco_base FROM produtos WHERE id=? AND ativo=1', [pid]); if (!prod) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); const b = await body(req); assertString(b.nome || 'Promoção', 'Nome', { max: 120 }); const price = assertMoney(b.preco_promocional, 'Preço promocional'); if (price <= 0) throw Object.assign(new Error('O preço promocional deve ser maior que zero'), { status: 400 }); const promoNome = String(b.nome || 'Oferta especial').trim(); const inicioVal = b.inicio && String(b.inicio).trim() ? String(b.inicio).trim() : null; const terminoVal = b.termino && String(b.termino).trim() ? String(b.termino).trim() : null; const x = id(); tx(() => { run('UPDATE promocoes SET ativo=0, updated_at=CURRENT_TIMESTAMP WHERE produto_id=? AND ativo=1', [pid]); run('INSERT INTO promocoes(id,produto_id,nome,preco_promocional,inicio,termino,ativo) VALUES(?,?,?,?,?,?,1)', [x, pid, promoNome, price, inicioVal, terminoVal]); audit({ userId: user.sub, action: 'UPDATE_PRODUCT_PROMOTION', entity: 'promocao', entityId: x, after: one('SELECT * FROM promocoes WHERE id=?', [x]) }) }); broadcastEvent('products_changed', { id: pid, action: 'PROMOTION_UPDATED' }); broadcastEvent('prices_changed', { id: pid }); markPortfolioPdfDirty(); return send(res, 201, { item: one('SELECT * FROM promocoes WHERE id=?', [x]) }) }
+    if (method === 'DELETE' && p.match(/^\/api\/products\/[^/]+\/promotions?$/)) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const prod = one('SELECT id, nome, preco_base FROM produtos WHERE id=?', [pid]); if (!prod) throw Object.assign(new Error('Produto não encontrado'), { status: 404 }); const activeRows = all('SELECT * FROM promocoes WHERE produto_id=? AND ativo=1', [pid]); tx(() => { run('UPDATE promocoes SET ativo=0, updated_at=CURRENT_TIMESTAMP WHERE produto_id=? AND ativo=1', [pid]); audit({ userId: user.sub, action: 'CANCEL_PRODUCT_PROMOTION', entity: 'produto', entityId: pid, before: { promocoes_ativas: activeRows }, after: { preco_base: prod.preco_base } }) }); broadcastEvent('products_changed', { id: pid, action: 'PROMOTION_CANCELLED' }); broadcastEvent('prices_changed', { id: pid }); markPortfolioPdfDirty(); return send(res, 200, { ok: true, canceladas: activeRows.length, preco_base: Number(prod.preco_base) }) }
     if (method === 'GET' && p === '/api/promotions') { requireRole(req, ['admin', 'seller', 'cashier', 'driver', 'web_client']); return send(res, 200, { items: all(`SELECT pr.*,p.nome produto_nome,p.sku,p.preco_base FROM promocoes pr JOIN produtos p ON p.id=pr.produto_id WHERE pr.ativo=1 ORDER BY pr.created_at DESC`) }) }
-    if (method === 'DELETE' && p.startsWith('/api/promotions/')) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const before = one('SELECT * FROM promocoes WHERE id=?', [pid]); if (!before) throw Object.assign(new Error('Promoção não encontrada'), { status: 404 }); run('UPDATE promocoes SET ativo=0,updated_at=CURRENT_TIMESTAMP WHERE id=?', [pid]); audit({ userId: user.sub, action: 'DEACTIVATE_PROMOTION', entity: 'promocao', entityId: pid, before, after: one('SELECT * FROM promocoes WHERE id=?', [pid]) }); broadcastEvent('products_changed', { id: before.produto_id, action: 'PROMOTION_CANCELLED' }); broadcastEvent('prices_changed', { id: before.produto_id }); return send(res, 200, { ok: true }) }
+    if (method === 'DELETE' && p.startsWith('/api/promotions/')) { const user = requireRole(req, ['admin']); const pid = p.split('/')[3]; const before = one('SELECT * FROM promocoes WHERE id=?', [pid]); if (!before) throw Object.assign(new Error('Promoção não encontrada'), { status: 404 }); run('UPDATE promocoes SET ativo=0,updated_at=CURRENT_TIMESTAMP WHERE id=?', [pid]); audit({ userId: user.sub, action: 'DEACTIVATE_PROMOTION', entity: 'promocao', entityId: pid, before, after: one('SELECT * FROM promocoes WHERE id=?', [pid]) }); broadcastEvent('products_changed', { id: before.produto_id, action: 'PROMOTION_CANCELLED' }); broadcastEvent('prices_changed', { id: before.produto_id }); markPortfolioPdfDirty(); return send(res, 200, { ok: true }) }
+    if (method === 'GET' && p === '/api/catalog/portfolio.pdf') {
+      requireRole(req, ['admin', 'seller']);
+      const mode = (u.searchParams.get('mode') || 'client').toLowerCase();
+      if (!PORTFOLIO_MODES.includes(mode)) {
+        return send(res, 400, { error: 'Modo inválido. Use client, noprice ou editable.' });
+      }
+      if (mode === 'editable') {
+        requireRole(req, ['admin']);
+      }
+      const file = await ensurePortfolioPdfReady(mode);
+      const stat = fs.statSync(file);
+      res.writeHead(200, {
+        'content-type': 'application/pdf',
+        'content-length': String(stat.size),
+        'content-disposition': `attachment; filename="portfolio-xiquim-vargas-${mode}.pdf"`,
+        'access-control-allow-origin': '*',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff'
+      });
+      const stream = fs.createReadStream(file);
+      req.on('close', () => stream.destroy());
+      stream.on('error', () => {
+        if (!res.headersSent) send(res, 500, { error: 'Erro ao ler portfólio PDF' });
+        else res.end();
+      });
+      return stream.pipe(res);
+    }
     if (method === 'GET' && (p === '/api/admin/export/catalog.pdf' || p === '/api/catalog/export.pdf')) {
       const user = requireRole(req, p === '/api/catalog/export.pdf' ? ['admin', 'seller'] : ['admin']);
       const exportsDir = path.join(STORAGE, 'exports');
@@ -834,12 +1117,12 @@ async function route(req, res) {
       }
     }
     if (method === 'GET' && p === '/api/categories') { requireRole(req, ['admin', 'seller', 'cashier', 'driver', 'web_client']); return send(res, 200, { categorias: all('SELECT * FROM categorias WHERE ativo=1 ORDER BY ordem,nome'), subcategorias: all('SELECT * FROM subcategorias WHERE ativo=1 ORDER BY ordem,nome') }) }
-    if (method === 'POST' && p === '/api/categories') { const user = requireRole(req, ['admin']); const b = await body(req); assertString(b.nome, 'Nome', { max: 120 }); const cid = id(); run('INSERT INTO categorias(id,nome,slug,descricao,ordem) VALUES(?,?,?,?,?)', [cid, b.nome, slugify(b.slug || b.nome), b.descricao || null, Number(b.ordem || 0)]); audit({ userId: user.sub, action: 'CREATE_CATEGORY', entity: 'categoria', entityId: cid, after: one('SELECT * FROM categorias WHERE id=?', [cid]) }); return send(res, 201, { item: one('SELECT * FROM categorias WHERE id=?', [cid]) }) }
-    if (method === 'PUT' && p.startsWith('/api/categories/')) { const user = requireRole(req, ['admin']); const cid = p.split('/')[3]; const before = one('SELECT * FROM categorias WHERE id=?', [cid]); if (!before) throw Object.assign(new Error('Categoria não encontrada'), { status: 404 }); const b = await body(req); run('UPDATE categorias SET nome=COALESCE(?,nome),slug=COALESCE(?,slug),descricao=?,ordem=COALESCE(?,ordem),ativo=COALESCE(?,ativo) WHERE id=?', [b.nome, b.slug ? slugify(b.slug) : null, b.descricao ?? before.descricao, b.ordem, b.ativo, cid]); const after = one('SELECT * FROM categorias WHERE id=?', [cid]); audit({ userId: user.sub, action: 'UPDATE_CATEGORY', entity: 'categoria', entityId: cid, before, after }); return send(res, 200, { item: after }) }
-    if (method === 'DELETE' && p.startsWith('/api/categories/')) { const user = requireRole(req, ['admin']); const cid = p.split('/')[3]; const before = one('SELECT * FROM categorias WHERE id=? AND ativo=1', [cid]); if (!before) throw Object.assign(new Error('Categoria não encontrada'), { status: 404 }); tx(() => { run("UPDATE categorias SET ativo=0,slug=slug||'-EXCLUIDO-'||substr(id,1,8) WHERE id=?", [cid]); run("UPDATE subcategorias SET ativo=0,slug=slug||'-EXCLUIDO-'||substr(id,1,8) WHERE categoria_id=?", [cid]); run("UPDATE produtos SET categoria_id=NULL,subcategoria_id=NULL WHERE categoria_id=?", [cid]); audit({ userId: user.sub, action: 'DELETE_CATEGORY', entity: 'categoria', entityId: cid, before, after: one('SELECT * FROM categorias WHERE id=?', [cid]) }) }); return send(res, 200, { ok: true }) }
-    if (method === 'POST' && p === '/api/subcategories') { const user = requireRole(req, ['admin']); const b = await body(req); if (!one('SELECT id FROM categorias WHERE id=? AND ativo=1', [b.categoria_id])) throw Object.assign(new Error('Categoria inválida'), { status: 400 }); assertString(b.nome, 'Nome', { max: 120 }); const sid = id(); run('INSERT INTO subcategorias(id,categoria_id,nome,slug,ordem) VALUES(?,?,?,?,?)', [sid, b.categoria_id, b.nome, slugify(b.slug || b.nome), Number(b.ordem || 0)]); audit({ userId: user.sub, action: 'CREATE_SUBCATEGORY', entity: 'subcategoria', entityId: sid, after: one('SELECT * FROM subcategorias WHERE id=?', [sid]) }); return send(res, 201, { item: one('SELECT * FROM subcategorias WHERE id=?', [sid]) }) }
-    if (method === 'PUT' && p.startsWith('/api/subcategories/')) { const user = requireRole(req, ['admin']); const sid = p.split('/')[3]; const before = one('SELECT * FROM subcategorias WHERE id=?', [sid]); if (!before) throw Object.assign(new Error('Subcategoria não encontrada'), { status: 404 }); const b = await body(req); if (b.categoria_id && !one('SELECT id FROM categorias WHERE id=? AND ativo=1', [b.categoria_id])) throw Object.assign(new Error('Categoria inválida'), { status: 400 }); run('UPDATE subcategorias SET categoria_id=COALESCE(?,categoria_id),nome=COALESCE(?,nome),slug=COALESCE(?,slug),ordem=COALESCE(?,ordem),ativo=COALESCE(?,ativo) WHERE id=?', [b.categoria_id, b.nome, b.slug ? slugify(b.slug) : null, b.ordem, b.ativo, sid]); const after = one('SELECT * FROM subcategorias WHERE id=?', [sid]); audit({ userId: user.sub, action: 'UPDATE_SUBCATEGORY', entity: 'subcategoria', entityId: sid, before, after }); return send(res, 200, { item: after }) }
-    if (method === 'DELETE' && p.startsWith('/api/subcategories/')) { const user = requireRole(req, ['admin']); const sid = p.split('/')[3]; const before = one('SELECT * FROM subcategorias WHERE id=? AND ativo=1', [sid]); if (!before) throw Object.assign(new Error('Subcategoria não encontrada'), { status: 404 }); tx(() => { run("UPDATE subcategorias SET ativo=0,slug=slug||'-EXCLUIDO-'||substr(id,1,8) WHERE id=?", [sid]); run("UPDATE produtos SET subcategoria_id=NULL WHERE subcategoria_id=?", [sid]); audit({ userId: user.sub, action: 'DELETE_SUBCATEGORY', entity: 'subcategoria', entityId: sid, before, after: one('SELECT * FROM subcategorias WHERE id=?', [sid]) }) }); return send(res, 200, { ok: true }) }
+    if (method === 'POST' && p === '/api/categories') { const user = requireRole(req, ['admin']); const b = await body(req); assertString(b.nome, 'Nome', { max: 120 }); const cid = id(); run('INSERT INTO categorias(id,nome,slug,descricao,ordem) VALUES(?,?,?,?,?)', [cid, b.nome, slugify(b.slug || b.nome), b.descricao || null, Number(b.ordem || 0)]); audit({ userId: user.sub, action: 'CREATE_CATEGORY', entity: 'categoria', entityId: cid, after: one('SELECT * FROM categorias WHERE id=?', [cid]) }); markPortfolioPdfDirty(); return send(res, 201, { item: one('SELECT * FROM categorias WHERE id=?', [cid]) }) }
+    if (method === 'PUT' && p.startsWith('/api/categories/')) { const user = requireRole(req, ['admin']); const cid = p.split('/')[3]; const before = one('SELECT * FROM categorias WHERE id=?', [cid]); if (!before) throw Object.assign(new Error('Categoria não encontrada'), { status: 404 }); const b = await body(req); run('UPDATE categorias SET nome=COALESCE(?,nome),slug=COALESCE(?,slug),descricao=?,ordem=COALESCE(?,ordem),ativo=COALESCE(?,ativo) WHERE id=?', [b.nome, b.slug ? slugify(b.slug) : null, b.descricao ?? before.descricao, b.ordem, b.ativo, cid]); const after = one('SELECT * FROM categorias WHERE id=?', [cid]); audit({ userId: user.sub, action: 'UPDATE_CATEGORY', entity: 'categoria', entityId: cid, before, after }); markPortfolioPdfDirty(); return send(res, 200, { item: after }) }
+    if (method === 'DELETE' && p.startsWith('/api/categories/')) { const user = requireRole(req, ['admin']); const cid = p.split('/')[3]; const before = one('SELECT * FROM categorias WHERE id=? AND ativo=1', [cid]); if (!before) throw Object.assign(new Error('Categoria não encontrada'), { status: 404 }); tx(() => { run("UPDATE categorias SET ativo=0,slug=slug||'-EXCLUIDO-'||substr(id,1,8) WHERE id=?", [cid]); run("UPDATE subcategorias SET ativo=0,slug=slug||'-EXCLUIDO-'||substr(id,1,8) WHERE categoria_id=?", [cid]); run("UPDATE produtos SET categoria_id=NULL,subcategoria_id=NULL WHERE categoria_id=?", [cid]); audit({ userId: user.sub, action: 'DELETE_CATEGORY', entity: 'categoria', entityId: cid, before, after: one('SELECT * FROM categorias WHERE id=?', [cid]) }) }); markPortfolioPdfDirty(); return send(res, 200, { ok: true }) }
+    if (method === 'POST' && p === '/api/subcategories') { const user = requireRole(req, ['admin']); const b = await body(req); if (!one('SELECT id FROM categorias WHERE id=? AND ativo=1', [b.categoria_id])) throw Object.assign(new Error('Categoria inválida'), { status: 400 }); assertString(b.nome, 'Nome', { max: 120 }); const sid = id(); run('INSERT INTO subcategorias(id,categoria_id,nome,slug,ordem) VALUES(?,?,?,?,?)', [sid, b.categoria_id, b.nome, slugify(b.slug || b.nome), Number(b.ordem || 0)]); audit({ userId: user.sub, action: 'CREATE_SUBCATEGORY', entity: 'subcategoria', entityId: sid, after: one('SELECT * FROM subcategorias WHERE id=?', [sid]) }); markPortfolioPdfDirty(); return send(res, 201, { item: one('SELECT * FROM subcategorias WHERE id=?', [sid]) }) }
+    if (method === 'PUT' && p.startsWith('/api/subcategories/')) { const user = requireRole(req, ['admin']); const sid = p.split('/')[3]; const before = one('SELECT * FROM subcategorias WHERE id=?', [sid]); if (!before) throw Object.assign(new Error('Subcategoria não encontrada'), { status: 404 }); const b = await body(req); if (b.categoria_id && !one('SELECT id FROM categorias WHERE id=? AND ativo=1', [b.categoria_id])) throw Object.assign(new Error('Categoria inválida'), { status: 400 }); run('UPDATE subcategorias SET categoria_id=COALESCE(?,categoria_id),nome=COALESCE(?,nome),slug=COALESCE(?,slug),ordem=COALESCE(?,ordem),ativo=COALESCE(?,ativo) WHERE id=?', [b.categoria_id, b.nome, b.slug ? slugify(b.slug) : null, b.ordem, b.ativo, sid]); const after = one('SELECT * FROM subcategorias WHERE id=?', [sid]); audit({ userId: user.sub, action: 'UPDATE_SUBCATEGORY', entity: 'subcategoria', entityId: sid, before, after }); markPortfolioPdfDirty(); return send(res, 200, { item: after }) }
+    if (method === 'DELETE' && p.startsWith('/api/subcategories/')) { const user = requireRole(req, ['admin']); const sid = p.split('/')[3]; const before = one('SELECT * FROM subcategorias WHERE id=? AND ativo=1', [sid]); if (!before) throw Object.assign(new Error('Subcategoria não encontrada'), { status: 404 }); tx(() => { run("UPDATE subcategorias SET ativo=0,slug=slug||'-EXCLUIDO-'||substr(id,1,8) WHERE id=?", [sid]); run("UPDATE produtos SET subcategoria_id=NULL WHERE subcategoria_id=?", [sid]); audit({ userId: user.sub, action: 'DELETE_SUBCATEGORY', entity: 'subcategoria', entityId: sid, before, after: one('SELECT * FROM subcategorias WHERE id=?', [sid]) }) }); markPortfolioPdfDirty(); return send(res, 200, { ok: true }) }
     if (method === 'GET' && p === '/api/pdv/barcode') { const user = requireRole(req, ['cashier', 'admin']); const code = String(u.searchParams.get('code') || '').trim(); const clienteId = String(u.searchParams.get('cliente_id') || '').trim(); if (!code) throw Object.assign(new Error('Código de barras vazio'), { status: 400 }); if (!clienteId || !visibleClient(user, clienteId)) throw Object.assign(new Error('Cliente inválido'), { status: 400 }); const matches = all(`SELECT p.*,e.quantidade_disponivel,e.quantidade_reservada,e.estoque_minimo FROM produtos p LEFT JOIN estoque e ON e.produto_id=p.id WHERE p.ativo=1 AND TRIM(COALESCE(p.codigo_barras,''))=? ORDER BY p.nome`, [code]); if (matches.length > 1) throw Object.assign(new Error('Este código de barras está cadastrado em mais de um produto. Corrija o cadastro antes de usar o leitor.'), { status: 409 }); const product = matches[0]; if (!product) throw Object.assign(new Error('Código de barras não cadastrado'), { status: 404 }); const price = priceFor(clienteId, product.id); const tid = resolveClientPriceTableId(clienteId); const tb = tid ? one('SELECT i.preco, i.quantidade_minima, t.nome as tabela_nome FROM tabela_preco_itens i JOIN tabelas_preco t ON t.id=i.tabela_id WHERE i.tabela_id=? AND i.produto_id=?', [tid, product.id]) : null; const extraTb = tb ? { preco_tabela: Number(tb.preco), quantidade_minima: Math.max(1, Number(tb.quantidade_minima || 1)), tabela_preco_nome: tb.tabela_nome, tabela_nome: tb.tabela_nome } : {}; return send(res, 200, { item: { ...product, preco_aplicado: price, ...extraTb } }) }
     if (method === 'GET' && p === '/api/stock') { const user = requireRole(req, ['admin', 'seller', 'cashier']); const q = u.searchParams.get('q') || ''; const allItems = listStock(q); if (!u.searchParams.has('page')) return send(res, 200, { items: allItems, page: 1, limit: allItems.length, total: allItems.length }); const page = Math.max(1, Number(u.searchParams.get('page') || 1)); const limit = Math.max(1, Number(u.searchParams.get('limit') || allItems.length || 1)); return send(res, 200, { items: allItems.slice((page - 1) * limit, page * limit), page, limit, total: allItems.length }) }
     if (method === 'POST' && p.startsWith('/api/stock/')) { const user = requireRole(req, ['admin']); const pid = p.split('/').pop(); const b = await body(req); let after; tx(() => { const st = one('SELECT * FROM estoque WHERE produto_id=?', [pid]); if (!st) throw Object.assign(new Error('Estoque não encontrado'), { status: 404 }); const tipos = ['ENTRADA', 'SAIDA', 'AJUSTE', 'INVENTARIO']; const tipo = String(b.tipo || 'AJUSTE').toUpperCase(); if (!tipos.includes(tipo)) throw Object.assign(new Error('Tipo de movimentação inválido'), { status: 400 }); const operacao = String(b.operacao || '').toUpperCase(); let delta; let n; if (tipo === 'INVENTARIO' && ((b.novo_saldo !== undefined && b.novo_saldo !== '' && b.novo_saldo !== null) || operacao === 'SALDO')) { const targetVal = b.novo_saldo !== undefined && b.novo_saldo !== '' && b.novo_saldo !== null ? b.novo_saldo : b.delta; n = assertInt(targetVal, 'Saldo de inventário', { min: 0, max: 10000000 }); delta = n - st.quantidade_disponivel; } else { const rawDelta = assertInt(b.delta, 'Quantidade', { min: -10000000, max: 10000000 }); if (tipo === 'ENTRADA' || operacao === 'ENTRADA' || operacao === 'SOMAR') { delta = Math.abs(rawDelta); } else if (tipo === 'SAIDA' || operacao === 'SAIDA' || operacao === 'SUBTRAIR') { delta = -Math.abs(rawDelta); } else { delta = rawDelta; } n = st.quantidade_disponivel + delta; } if (n < 0) throw Object.assign(new Error('Estoque não pode ficar negativo'), { status: 409 }); const min = b.estoque_minimo === undefined ? st.estoque_minimo : assertInt(b.estoque_minimo, 'Estoque mínimo', { min: 0, max: 1000000000 }); run('UPDATE estoque SET quantidade_disponivel=?,estoque_minimo=?,updated_at=CURRENT_TIMESTAMP WHERE produto_id=?', [n, min, pid]); run('INSERT INTO movimentacoes_estoque(id,produto_id,tipo,quantidade,quantidade_anterior,quantidade_posterior,operador_id,observacao) VALUES(?,?,?,?,?,?,?,?)', [id(), pid, tipo, delta, st.quantidade_disponivel, n, user.sub, b.observacao || null]); after = one('SELECT * FROM estoque WHERE produto_id=?', [pid]); audit({ userId: user.sub, action: 'STOCK_ADJUST', entity: 'estoque', entityId: pid, before: st, after }) }); return send(res, 200, { item: after }) }
@@ -1023,6 +1306,7 @@ async function route(req, res) {
       broadcastEvent('prices_changed', { tabela_id: tid, target });
       broadcastEvent('products_changed');
       broadcastEvent('clients_changed');
+      markPortfolioPdfDirty();
       return send(res, 200, { ok: true });
     }
     if (method === 'PUT' && p.startsWith('/api/price-tables/')) {
@@ -1045,14 +1329,14 @@ async function route(req, res) {
           clearMassPriceTableWebIfMatches(tid);
         }
       });
-      const after = one('SELECT * FROM tabelas_preco WHERE id=?', [tid]); audit({ userId: user.sub, action: 'UPDATE_PRICE_TABLE', entity: 'tabela_preco', entityId: tid, before, after }); return send(res, 200, { item: after })
+      const after = one('SELECT * FROM tabelas_preco WHERE id=?', [tid]); audit({ userId: user.sub, action: 'UPDATE_PRICE_TABLE', entity: 'tabela_preco', entityId: tid, before, after }); markPortfolioPdfDirty(); return send(res, 200, { item: after })
     }
     if (method === 'GET' && p.startsWith('/api/price-tables/') && p.endsWith('/items')) { requireRole(req, ['admin', 'seller', 'cashier', 'web_client']); const tid = p.split('/')[3]; return send(res, 200, { items: all(`SELECT i.*,p.nome,p.sku FROM tabela_preco_itens i JOIN produtos p ON p.id=i.produto_id WHERE i.tabela_id=? ORDER BY p.nome`, [tid]) }) }
     if (method === 'GET' && p.startsWith('/api/price-tables/') && p.endsWith('/details')) { requireRole(req, ['admin']); const tid = p.split('/')[3]; const table = one('SELECT * FROM tabelas_preco WHERE id=?', [tid]); if (!table) throw Object.assign(new Error('Tabela de preço não encontrada'), { status: 404 }); const itemsCount = Number(one('SELECT COUNT(*) n FROM tabela_preco_itens WHERE tabela_id=?', [tid])?.n || 0); const clients = all(`SELECT c.id,c.razao_social,c.nome_fantasia,c.cnpj_cpf,c.telefone,c.email,c.cidade,c.estado,c.vendedor_id,c.tabela_preco_individual_id,c.tabela_preco_massa_id,CASE WHEN c.tabela_preco_individual_id=? THEN 'INDIVIDUAL' ELSE 'MASSA' END as vinculo_tipo,u.nome as vendedor_nome,uc.usuario_id as web_usuario_id,uw.nome as web_usuario_nome,uw.email as web_usuario_email,CASE WHEN c.id='CLIENTE-BALCAO' THEN 'Balcão (Frente de Loja)' WHEN uc.usuario_id IS NOT NULL THEN 'Loja Online (Web)' WHEN c.vendedor_id IS NOT NULL THEN 'Vendedor ('||COALESCE(u.nome,'Atribuído')||')' ELSE 'Geral / Direto' END as grupo_canal,CASE WHEN c.id='CLIENTE-BALCAO' THEN 'BALCAO' WHEN uc.usuario_id IS NOT NULL THEN 'WEB' WHEN c.vendedor_id IS NOT NULL THEN 'VENDEDOR' ELSE 'GERAL' END as canal_tipo,(SELECT COUNT(*) FROM pedidos p WHERE p.cliente_id=c.id AND p.cancelled_at IS NULL) as total_pedidos,(SELECT COALESCE(SUM(total),0) FROM pedidos p WHERE p.cliente_id=c.id AND p.cancelled_at IS NULL) as total_faturado FROM clientes c LEFT JOIN usuarios u ON u.id=c.vendedor_id LEFT JOIN usuario_clientes uc ON uc.cliente_id=c.id LEFT JOIN usuarios uw ON uw.id=uc.usuario_id WHERE COALESCE(c.tabela_preco_individual_id,c.tabela_preco_massa_id,c.tabela_preco_id)=? AND c.ativo=1 ORDER BY c.razao_social ASC`, [tid, tid]); const groupsSummary = { web: clients.filter(c => c.canal_tipo === 'WEB').length, balcao: clients.filter(c => c.canal_tipo === 'BALCAO').length, vendedor: clients.filter(c => c.canal_tipo === 'VENDEDOR').length, geral: clients.filter(c => c.canal_tipo === 'GERAL').length }; const totalFaturado = clients.reduce((acc, c) => acc + Number(c.total_faturado || 0), 0); const totalPedidos = clients.reduce((acc, c) => acc + Number(c.total_pedidos || 0), 0); const tableItems = all(`SELECT i.*, p.nome, p.sku, p.preco_base, p.unidade FROM tabela_preco_itens i JOIN produtos p ON p.id=i.produto_id WHERE i.tabela_id=? ORDER BY p.nome`, [tid]); const allProducts = all(`SELECT p.id, p.nome, p.sku, p.codigo_barras, p.marca, p.descricao, p.preco_base, p.unidade, c.nome categoria_nome, s.nome subcategoria_nome FROM produtos p LEFT JOIN categorias c ON c.id=p.categoria_id LEFT JOIN subcategorias s ON s.id=p.subcategoria_id WHERE p.ativo=1 ORDER BY p.nome`); return send(res, 200, { table, itemsCount, clients, groupsSummary, tableItems, allProducts, kpis: { totalClients: clients.length, totalPedidos, totalFaturado } }) }
     if (method === 'DELETE' && p.startsWith('/api/price-tables/') && p.includes('/clients/')) { const user = requireRole(req, ['admin']); const parts = p.split('/'); const tid = parts[3]; const cid = parts[5]; const client = one('SELECT * FROM clientes WHERE id=? AND (tabela_preco_id=? OR tabela_preco_individual_id=? OR tabela_preco_massa_id=?)', [cid, tid, tid, tid]); if (!client) throw Object.assign(new Error('Cliente não encontrado nesta tabela'), { status: 404 }); const nextIndiv = client.tabela_preco_individual_id === tid ? null : client.tabela_preco_individual_id; const nextMassa = client.tabela_preco_massa_id === tid ? null : client.tabela_preco_massa_id; const nextTab = nextIndiv || nextMassa || null; run('UPDATE clientes SET tabela_preco_individual_id=?,tabela_preco_massa_id=?,tabela_preco_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?', [nextIndiv, nextMassa, nextTab, cid]); audit({ userId: user.sub, action: 'REMOVE_PRICE_TABLE_CLIENT', entity: 'cliente', entityId: cid, before: client, after: { tabela_preco_id: nextTab } }); broadcastEvent('clients_changed'); broadcastEvent('prices_changed'); return send(res, 200, { ok: true }) }
-    if (method === 'DELETE' && p.startsWith('/api/price-tables/') && p.endsWith('/clients')) { const user = requireRole(req, ['admin']); const tid = p.split('/')[3]; tx(() => { run('UPDATE clientes SET tabela_preco_individual_id=CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,tabela_preco_massa_id=CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END,tabela_preco_id=COALESCE(CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END),updated_at=CURRENT_TIMESTAMP WHERE tabela_preco_id=? OR tabela_preco_individual_id=? OR tabela_preco_massa_id=?', [tid, tid, tid, tid, tid, tid, tid]); clearMassPriceTableAllIfMatches(tid); clearMassPriceTableWebIfMatches(tid); audit({ userId: user.sub, action: 'REMOVE_ALL_PRICE_TABLE_CLIENTS', entity: 'tabela_preco', entityId: tid, after: { tabela_preco_id: null } }); }); broadcastEvent('clients_changed'); broadcastEvent('prices_changed'); return send(res, 200, { ok: true }) }
-    if (method === 'DELETE' && p.startsWith('/api/price-tables/') && p.includes('/groups/')) { const user = requireRole(req, ['admin']); const parts = p.split('/'); const tid = parts[3]; const groupKey = String(parts[5] || '').toLowerCase(); const clearGroupSql = "SET tabela_preco_massa_id=CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END,tabela_preco_id=tabela_preco_individual_id,updated_at=CURRENT_TIMESTAMP"; if (groupKey === 'web') { run(`UPDATE clientes ${clearGroupSql} WHERE id IN (SELECT cliente_id FROM usuario_clientes) AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else if (groupKey === 'balcao') { run(`UPDATE clientes ${clearGroupSql} WHERE id='CLIENTE-BALCAO' AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else if (groupKey === 'vendedor') { run(`UPDATE clientes ${clearGroupSql} WHERE vendedor_id IS NOT NULL AND id!='CLIENTE-BALCAO' AND id NOT IN (SELECT cliente_id FROM usuario_clientes) AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else if (groupKey === 'geral' || groupKey === 'direto') { run(`UPDATE clientes ${clearGroupSql} WHERE vendedor_id IS NULL AND id!='CLIENTE-BALCAO' AND id NOT IN (SELECT cliente_id FROM usuario_clientes) AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else { throw Object.assign(new Error('Grupo inválido'), { status: 400 }) } clearMassPriceTableAllIfMatches(tid); if (groupKey === 'web') clearMassPriceTableWebIfMatches(tid); audit({ userId: user.sub, action: 'REMOVE_PRICE_TABLE_GROUP', entity: 'tabela_preco', entityId: tid, after: { groupKey } }); broadcastEvent('clients_changed'); broadcastEvent('prices_changed'); return send(res, 200, { ok: true }) }
-    if (method === 'DELETE' && p.startsWith('/api/price-tables/') && p.split('/').length === 4) { const user = requireRole(req, ['admin']); const tid = p.split('/')[3]; const before = one('SELECT * FROM tabelas_preco WHERE id=?', [tid]); if (!before) throw Object.assign(new Error('Tabela de preço nao encontrada'), { status: 404 }); tx(() => { run('UPDATE clientes SET tabela_preco_individual_id=CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,tabela_preco_massa_id=CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END,tabela_preco_id=COALESCE(CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END),updated_at=CURRENT_TIMESTAMP WHERE tabela_preco_id=? OR tabela_preco_individual_id=? OR tabela_preco_massa_id=?', [tid, tid, tid, tid, tid, tid, tid]); clearMassPriceTableAllIfMatches(tid); clearMassPriceTableWebIfMatches(tid); run('DELETE FROM tabela_preco_itens WHERE tabela_id=?', [tid]); run('DELETE FROM tabelas_preco WHERE id=?', [tid]); audit({ userId: user.sub, action: 'DELETE_PRICE_TABLE', entity: 'tabela_preco', entityId: tid, before, after: null }) }); broadcastEvent('clients_changed'); broadcastEvent('prices_changed'); broadcastEvent('products_changed'); return send(res, 200, { ok: true, deleted: before }) }
+    if (method === 'DELETE' && p.startsWith('/api/price-tables/') && p.endsWith('/clients')) { const user = requireRole(req, ['admin']); const tid = p.split('/')[3]; tx(() => { run('UPDATE clientes SET tabela_preco_individual_id=CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,tabela_preco_massa_id=CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END,tabela_preco_id=COALESCE(CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END),updated_at=CURRENT_TIMESTAMP WHERE tabela_preco_id=? OR tabela_preco_individual_id=? OR tabela_preco_massa_id=?', [tid, tid, tid, tid, tid, tid, tid]); clearMassPriceTableAllIfMatches(tid); clearMassPriceTableWebIfMatches(tid); audit({ userId: user.sub, action: 'REMOVE_ALL_PRICE_TABLE_CLIENTS', entity: 'tabela_preco', entityId: tid, after: { tabela_preco_id: null } }); }); broadcastEvent('clients_changed'); broadcastEvent('prices_changed'); markPortfolioPdfDirty(); return send(res, 200, { ok: true }) }
+    if (method === 'DELETE' && p.startsWith('/api/price-tables/') && p.includes('/groups/')) { const user = requireRole(req, ['admin']); const parts = p.split('/'); const tid = parts[3]; const groupKey = String(parts[5] || '').toLowerCase(); const clearGroupSql = "SET tabela_preco_massa_id=CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END,tabela_preco_id=tabela_preco_individual_id,updated_at=CURRENT_TIMESTAMP"; if (groupKey === 'web') { run(`UPDATE clientes ${clearGroupSql} WHERE id IN (SELECT cliente_id FROM usuario_clientes) AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else if (groupKey === 'balcao') { run(`UPDATE clientes ${clearGroupSql} WHERE id='CLIENTE-BALCAO' AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else if (groupKey === 'vendedor') { run(`UPDATE clientes ${clearGroupSql} WHERE vendedor_id IS NOT NULL AND id!='CLIENTE-BALCAO' AND id NOT IN (SELECT cliente_id FROM usuario_clientes) AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else if (groupKey === 'geral' || groupKey === 'direto') { run(`UPDATE clientes ${clearGroupSql} WHERE vendedor_id IS NULL AND id!='CLIENTE-BALCAO' AND id NOT IN (SELECT cliente_id FROM usuario_clientes) AND (tabela_preco_massa_id=? OR (tabela_preco_individual_id IS NULL AND tabela_preco_id=?))`, [tid, tid, tid]) } else { throw Object.assign(new Error('Grupo inválido'), { status: 400 }) } clearMassPriceTableAllIfMatches(tid); if (groupKey === 'web') clearMassPriceTableWebIfMatches(tid); audit({ userId: user.sub, action: 'REMOVE_PRICE_TABLE_GROUP', entity: 'tabela_preco', entityId: tid, after: { groupKey } }); broadcastEvent('clients_changed'); broadcastEvent('prices_changed'); markPortfolioPdfDirty(); return send(res, 200, { ok: true }) }
+    if (method === 'DELETE' && p.startsWith('/api/price-tables/') && p.split('/').length === 4) { const user = requireRole(req, ['admin']); const tid = p.split('/')[3]; const before = one('SELECT * FROM tabelas_preco WHERE id=?', [tid]); if (!before) throw Object.assign(new Error('Tabela de preço nao encontrada'), { status: 404 }); tx(() => { run('UPDATE clientes SET tabela_preco_individual_id=CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,tabela_preco_massa_id=CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END,tabela_preco_id=COALESCE(CASE WHEN tabela_preco_individual_id=? THEN NULL ELSE tabela_preco_individual_id END,CASE WHEN tabela_preco_massa_id=? THEN NULL ELSE tabela_preco_massa_id END),updated_at=CURRENT_TIMESTAMP WHERE tabela_preco_id=? OR tabela_preco_individual_id=? OR tabela_preco_massa_id=?', [tid, tid, tid, tid, tid, tid, tid]); clearMassPriceTableAllIfMatches(tid); clearMassPriceTableWebIfMatches(tid); run('DELETE FROM tabela_preco_itens WHERE tabela_id=?', [tid]); run('DELETE FROM tabelas_preco WHERE id=?', [tid]); audit({ userId: user.sub, action: 'DELETE_PRICE_TABLE', entity: 'tabela_preco', entityId: tid, before, after: null }) }); broadcastEvent('clients_changed'); broadcastEvent('prices_changed'); broadcastEvent('products_changed'); markPortfolioPdfDirty(); return send(res, 200, { ok: true, deleted: before }) }
     if (method === 'GET' && p === '/api/orders') { const user = requireRole(req, ['admin', 'seller', 'cashier', 'driver', 'web_client']); let rows = all(`SELECT p.*,c.razao_social cliente_nome,c.nome_fantasia,c.cnpj_cpf,c.bairro,c.endereco cliente_endereco,c.telefone cliente_telefone,c.latitude cliente_latitude,c.longitude cliente_longitude,c.vendedor_id,uv.nome cliente_vendedor_nome,u.nome operador_nome,CASE WHEN u.role='seller' THEN u.nome ELSE COALESCE(uv.nome, u.nome) END vendedor_nome FROM pedidos p JOIN clientes c ON c.id=p.cliente_id LEFT JOIN usuarios u ON u.id=p.operador_id LEFT JOIN usuarios uv ON uv.id=c.vendedor_id WHERE p.cancelled_at IS NULL ORDER BY p.created_at DESC`); rows = rows.filter(x => visibleOrder(user, x)); const status = u.searchParams.get('status'); const origem = u.searchParams.get('origem'); const vendedorId = u.searchParams.get('vendedor_id'); if (status) rows = rows.filter(x => x.status === status); if (origem) rows = rows.filter(x => x.origem === origem); if (vendedorId) rows = rows.filter(x => x.vendedor_id === vendedorId || x.operador_id === vendedorId); rows = rows.map(enrichOrderForecast); return send(res, 200, { items: rows }) }
     if (method === 'POST' && p === '/api/orders') {
       const user = requireRole(req, ['admin', 'seller', 'cashier', 'web_client']);
@@ -1772,7 +2056,7 @@ async function route(req, res) {
     if (method === 'POST' && p === '/api/store-cover') { const user = requireRole(req, ['admin']); const b = await body(req, 12 * 1024 * 1024); if (!b.data_url?.startsWith('data:image/')) throw Object.assign(new Error('Imagem inválida'), { status: 400 }); const m = b.data_url.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i); if (!m) throw Object.assign(new Error('Formato permitido: PNG, JPG ou WEBP'), { status: 400 }); const raw = Buffer.from(m[2], 'base64'); if (raw.length > 8 * 1024 * 1024) throw Object.assign(new Error('Imagem excede 8 MB'), { status: 413 }); const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase(); const dir = path.join(STORAGE, 'store-cover'); fs.mkdirSync(dir, { recursive: true }); for (const old of ['current.jpg', 'current.jpeg', 'current.png', 'current.webp']) { const f = path.join(dir, old); if (fs.existsSync(f)) fs.unlinkSync(f) } const file = path.join(dir, `current.${ext}`); fs.writeFileSync(file, raw); const url = `/media/store-cover/current.${ext}?v=${Date.now()}`; const before = one("SELECT valor FROM configuracoes WHERE chave='store.cover'")?.valor || null; run('INSERT INTO configuracoes(chave,valor) VALUES(?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor,updated_at=CURRENT_TIMESTAMP', ['store.cover', url]); audit({ userId: user.sub, action: 'UPDATE_STORE_COVER', entity: 'configuracao', entityId: 'store.cover', before: { valor: before }, after: { valor: url } }); return send(res, 200, { url }) }
     if (method === 'POST' && p === '/api/store-image') { const user = requireRole(req, ['admin']); const b = await body(req, 12 * 1024 * 1024); if (!b.data_url?.startsWith('data:image/')) throw Object.assign(new Error('Imagem inválida'), { status: 400 }); const m = b.data_url.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i); if (!m) throw Object.assign(new Error('Formato permitido: PNG, JPG ou WEBP'), { status: 400 }); const raw = Buffer.from(m[2], 'base64'); if (raw.length > 8 * 1024 * 1024) throw Object.assign(new Error('Imagem excede 8 MB'), { status: 413 }); const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase(); const dir = path.join(STORAGE, 'store-assets'); fs.mkdirSync(dir, { recursive: true }); const filename = `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`; fs.writeFileSync(path.join(dir, filename), raw); return send(res, 200, { url: `/media/store-assets/${filename}` }) }
     if (method === 'GET' && p === '/api/settings') { const user = requireRole(req, ['admin']); return send(res, 200, { items: all('SELECT * FROM configuracoes ORDER BY chave') }) }
-    if (method === 'POST' && p === '/api/settings') { const user = requireRole(req, ['admin']); const b = await body(req); run('INSERT INTO configuracoes(chave,valor) VALUES(?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor,updated_at=CURRENT_TIMESTAMP', [b.chave, String(b.valor)]); invalidateDeliveryConfigCache(); audit({ userId: user.sub, action: 'UPDATE_SETTING', entity: 'configuracao', entityId: b.chave, after: b }); broadcastEvent('settings_changed', { chave: b.chave, valor: b.valor }); return send(res, 200, { item: one('SELECT * FROM configuracoes WHERE chave=?', [b.chave]) }) }
+    if (method === 'POST' && p === '/api/settings') { const user = requireRole(req, ['admin']); const b = await body(req); run('INSERT INTO configuracoes(chave,valor) VALUES(?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor,updated_at=CURRENT_TIMESTAMP', [b.chave, String(b.valor)]); invalidateDeliveryConfigCache(); if (b.chave === 'mass_price_table_all') markPortfolioPdfDirty(); audit({ userId: user.sub, action: 'UPDATE_SETTING', entity: 'configuracao', entityId: b.chave, after: b }); broadcastEvent('settings_changed', { chave: b.chave, valor: b.valor }); return send(res, 200, { item: one('SELECT * FROM configuracoes WHERE chave=?', [b.chave]) }) }
     if (method === 'GET' && p === '/api/reports') {
       const user = requireRole(req, ['admin']);
       const dtInicio = u.searchParams.get('inicio');
@@ -2392,9 +2676,29 @@ server.on('error', (err) => {
   }
   throw err;
 });
+server.on('close', () => {
+  clearPortfolioDebounceTimer();
+});
 if (process.env.NODE_ENV !== 'test') {
   server.listen(PORT, () => { console.log(`Xiquim Vargas ERP em http://localhost:${PORT}`); if (process.env.DISABLE_AUTOMATIC_BACKUP !== '1') scheduleDiskBackup() });
 }
-function shutdown(signal) { console.log(`Encerrando por ${signal}...`); if (activeBackup && !activeBackup.killed) activeBackup.kill('SIGTERM'); try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)') } catch (e) { console.error('checkpoint', e.message) } server.close(() => { try { db.close() } finally { process.exit(0) } }); setTimeout(() => process.exit(1), 5000).unref() }
+async function shutdown(signal) {
+  console.log(`Encerrando por ${signal}...`);
+  clearPortfolioDebounceTimer();
+  portfolioAbortRequested = true;
+  if (activeBackup && !activeBackup.killed) activeBackup.kill('SIGTERM');
+  const forceExitTimer = setTimeout(() => process.exit(1), 5000);
+  forceExitTimer.unref();
+  if (portfolioGenerationPromise) {
+    try {
+      await Promise.race([
+        portfolioGenerationPromise,
+        new Promise(resolve => { const t = setTimeout(resolve, 3500); t.unref(); })
+      ]);
+    } catch { }
+  }
+  try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)') } catch (e) { console.error('checkpoint', e.message) }
+  server.close(() => { try { db.close() } finally { process.exit(0) } });
+}
 process.on('SIGINT', () => shutdown('SIGINT')); process.on('SIGTERM', () => shutdown('SIGTERM'));
 
