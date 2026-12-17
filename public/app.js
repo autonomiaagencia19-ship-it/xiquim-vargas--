@@ -578,6 +578,22 @@ async function downloadAuthFile(url, filename) {
   const authedUrl = getAuthPdfUrl(url);
   if (window.AndroidApp && typeof window.AndroidApp.openPdf === 'function') {
     try {
+      if (String(url).includes('category_id=') || String(url).includes('category_ids=')) {
+        const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+        const baseCheckUrl = /^https?:\/\//i.test(url) ? url : (API + url);
+        const checkUrl = baseCheckUrl + (baseCheckUrl.includes('?') ? '&' : '?') + 'check=1';
+        const rCheck = await fetch(checkUrl, { headers: { 'x-request-id': reqId, ...(token ? { authorization: 'Bearer ' + token } : {}) } });
+        if (!rCheck.ok) {
+          let errMsg = 'Não foi possível abrir o documento';
+          try {
+            const errData = await rCheck.json();
+            if (errData?.error) errMsg = errData.error;
+          } catch (_) { }
+          if (typeof toast === 'function') toast(errMsg, true);
+          else alert(errMsg);
+          return;
+        }
+      }
       window.AndroidApp.openPdf(authedUrl, safeName);
     } catch (e) {
       const msg = e?.message || 'Não foi possível abrir o PDF no aplicativo.';
@@ -591,7 +607,14 @@ async function downloadAuthFile(url, filename) {
     const fetchUrl = /^https?:\/\//i.test(url) ? url : (API + url);
     console.log(`[${reqId}] GET ${fetchUrl}`);
     const r = await fetch(fetchUrl, { headers: { 'x-request-id': reqId, ...(token ? { authorization: 'Bearer ' + token } : {}) } });
-    if (!r.ok) throw new Error('Não foi possível abrir o documento');
+    if (!r.ok) {
+      let errMsg = 'Não foi possível abrir o documento';
+      try {
+        const errData = await r.json();
+        if (errData?.error) errMsg = errData.error;
+      } catch (_) { }
+      throw new Error(errMsg);
+    }
     const b = await r.blob();
     openPdfViewerModal(authedUrl, safeName, b);
   } catch (e) {
@@ -1798,15 +1821,77 @@ async function cancelProductPromotion(productId, productName) {
   }
 }
 function exportCatalogPdf() { downloadAuthFile('/api/admin/export/catalog.pdf', 'xiquim-vargas-catalogo.pdf') }
-function exportPortfolioPdf(mode) {
-  const safeMode = (mode === 'noprice' || mode === 'editable') ? mode : 'client';
-  const filenames = {
-    client: 'portfolio-xiquim-vargas-cliente.pdf',
-    noprice: 'portfolio-xiquim-vargas-sem-precos.pdf',
-    editable: 'portfolio-xiquim-vargas-editavel.pdf'
-  };
-  return downloadAuthFile('/api/catalog/portfolio.pdf?mode=' + safeMode, filenames[safeMode]);
+function slugifyPortfolioSegment(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 80);
 }
+async function openPortfolioCategoryModal(mode) {
+  const safeMode = (mode === 'noprice' || mode === 'editable') ? mode : 'client';
+  const modeTitles = {
+    client: 'Portfólio (Cliente)',
+    noprice: 'Portfólio (Sem Preços)',
+    editable: 'Portfólio (Editável)'
+  };
+  let cats = window.adminCategories?.categorias || window.catalogCategories || null;
+  if (!Array.isArray(cats) || cats.length === 0) {
+    try {
+      const c = await api('/api/categories');
+      window.adminCategories = c;
+      window.catalogCategories = c?.categorias || [];
+      window.catalogSubcategories = c?.subcategorias || [];
+      cats = window.catalogCategories;
+    } catch (e) {
+      cats = [];
+    }
+  }
+  const sortedCats = (Array.isArray(cats) ? cats : [])
+    .filter(c => c && (c.ativo === undefined || Number(c.ativo) === 1))
+    .slice()
+    .sort((a, b) => (Number(a.ordem ?? 0) - Number(b.ordem ?? 0)) || String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'));
+
+  modal(modeTitles[safeMode], `
+    <div class="form">
+      <div class="field" style="grid-column:1/-1">
+        <label>Filtrar por categoria</label>
+        <select id="portfolioModalCatSelect" class="field-input">
+          <option value="">Todas as categorias (Catálogo completo)</option>
+          ${sortedCats.map(c => `<option value="${esc(c.id)}">${esc(c.nome)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="actions" style="grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+        <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+        <button type="button" class="btn primary" id="btnConfirmPortfolioCat">Gerar Portfólio</button>
+      </div>
+    </div>
+  `, '460px');
+
+  const btn = document.getElementById('btnConfirmPortfolioCat');
+  if (btn) {
+    btn.onclick = () => {
+      const sel = document.getElementById('portfolioModalCatSelect');
+      const catId = String(sel?.value || '').trim();
+      const chosen = catId ? sortedCats.find(c => String(c.id) === catId) : null;
+      const modeSlugs = { client: 'cliente', noprice: 'sem-precos', editable: 'editavel' };
+      const catSlug = chosen ? (slugifyPortfolioSegment(chosen.nome) || 'categoria') : '';
+      const filename = catId
+        ? `portfolio-xiquim-vargas-${catSlug}-${modeSlugs[safeMode]}.pdf`
+        : `portfolio-xiquim-vargas-${modeSlugs[safeMode]}.pdf`;
+      const url = `/api/catalog/portfolio.pdf?mode=${safeMode}` + (catId ? `&category_id=${encodeURIComponent(catId)}` : '');
+      closeModal();
+      downloadAuthFile(url, filename);
+    };
+  }
+}
+function exportPortfolioPdf(mode) {
+  return openPortfolioCategoryModal(mode);
+}
+window.openPortfolioCategoryModal = openPortfolioCategoryModal;
 window.exportPortfolioPdf = exportPortfolioPdf;
 function newCategory() { modal('Nova categoria', `<form id="categoryForm" class="form"><div class="field"><label>Nome</label><input name="nome" required maxlength="120"></div><div class="field"><label>Slug (opcional)</label><input name="slug"></div><div class="field" style="grid-column:1/-1"><label>Descrição</label><textarea name="descricao"></textarea></div><div class="actions"><button class="btn primary">Criar categoria</button></div></form>`); $('#categoryForm').onsubmit = async e => { e.preventDefault(); try { await api('/api/categories', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget))) }); closeModal(); toast('Categoria criada'); show('products') } catch (x) { toast(x.message) } } }
 function editCategory(x) { modal('Editar categoria', `<form id="categoryForm" class="form"><div class="field"><label>Nome</label><input name="nome" value="${esc(x.nome)}" required></div><div class="field"><label>Slug</label><input name="slug" value="${esc(x.slug)}"></div><div class="field"><label>Ordem</label><input name="ordem" type="number" value="${x.ordem || 0}"></div><div class="field"><label>Status</label><select name="ativo"><option value="1" ${x.ativo ? 'selected' : ''}>Ativa</option><option value="0" ${!x.ativo ? 'selected' : ''}>Inativa</option></select></div><div class="field" style="grid-column:1/-1"><label>Descrição</label><textarea name="descricao">${esc(x.descricao || '')}</textarea></div><div class="actions" style="grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;margin-top:14px"><button type="button" class="btn" style="color:#b42318;border-color:#f5b5b5" onclick="deleteCategory('${x.id}',parseJsonArg('${jsonArg(x.nome)}'))">🗑 Excluir categoria</button><div style="display:flex;gap:8px"><button type="button" class="btn" onclick="closeModal()">Cancelar</button><button class="btn primary">Salvar categoria</button></div></div></form>`); $('#categoryForm').onsubmit = async e => { e.preventDefault(); try { await api('/api/categories/' + x.id, { method: 'PUT', body: JSON.stringify(Object.fromEntries(new FormData(e.currentTarget))) }); closeModal(); toast('Categoria atualizada'); show('products') } catch (z) { toast(z.message) } } }

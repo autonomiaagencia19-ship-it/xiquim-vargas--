@@ -759,6 +759,21 @@ async function downloadAuthFile(url, filename) {
   const authedUrl = getAuthPdfUrl(targetUrl);
   if (window.AndroidApp && typeof window.AndroidApp.openPdf === 'function') {
     try {
+      if (String(url).includes('category_id=') || String(url).includes('category_ids=')) {
+        const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+        const checkUrl = targetUrl + (targetUrl.includes('?') ? '&' : '?') + 'check=1';
+        const rCheck = await fetch(checkUrl, { headers: { 'x-request-id': reqId, ...(token ? { authorization: 'Bearer ' + token } : {}) } });
+        if (!rCheck.ok) {
+          let errMsg = 'Não foi possível abrir o documento';
+          try {
+            const errData = await rCheck.json();
+            if (errData?.error) errMsg = errData.error;
+          } catch (_) { }
+          if (typeof toastRole === 'function') toastRole(errMsg, true);
+          else alert(errMsg);
+          return;
+        }
+      }
       window.AndroidApp.openPdf(authedUrl, safeName);
     } catch (e) {
       const msg = e?.message || 'Não foi possível abrir o PDF no aplicativo.';
@@ -771,7 +786,14 @@ async function downloadAuthFile(url, filename) {
     const reqId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
     console.log(`[${reqId}] GET ${targetUrl}`);
     const r = await fetch(targetUrl, { headers: { 'x-request-id': reqId, ...(token ? { authorization: 'Bearer ' + token } : {}) } });
-    if (!r.ok) throw new Error('Não foi possível abrir o documento');
+    if (!r.ok) {
+      let errMsg = 'Não foi possível abrir o documento';
+      try {
+        const errData = await r.json();
+        if (errData?.error) errMsg = errData.error;
+      } catch (_) { }
+      throw new Error(errMsg);
+    }
     const b = await r.blob();
     openPdfViewerModal(authedUrl, safeName, b);
   } catch (e) {
@@ -781,13 +803,79 @@ async function downloadAuthFile(url, filename) {
 }
 function exportSellerCatalogPdf() { return downloadAuthFile('/api/catalog/export.pdf', 'xiquim-vargas-catalogo.pdf'); }
 window.exportSellerCatalogPdf = exportSellerCatalogPdf;
-function exportSellerPortfolioPdf(mode) {
-  const safeMode = mode === 'noprice' ? 'noprice' : 'client';
-  const filename = safeMode === 'noprice'
-    ? 'portfolio-xiquim-vargas-sem-precos.pdf'
-    : 'portfolio-xiquim-vargas-cliente.pdf';
-  return downloadAuthFile('/api/catalog/portfolio.pdf?mode=' + safeMode, filename);
+function slugifySellerPortfolioSegment(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 80);
 }
+async function openSellerPortfolioCategoryModal(mode) {
+  const safeMode = mode === 'noprice' ? 'noprice' : 'client';
+  const modeTitle = safeMode === 'noprice' ? 'Portfólio (Sem Preços)' : 'Portfólio (Cliente)';
+  let cats = Array.isArray(window.sellerCategories) && window.sellerCategories.length ? window.sellerCategories : null;
+  if (!cats) {
+    try {
+      const res = await api('/api/categories');
+      cats = res?.categorias || [];
+      window.sellerCategories = cats;
+      if (res?.subcategorias) window.sellerSubcategories = res.subcategorias;
+      await offlinePut('kv', 'sellerCategories', res).catch(() => { });
+    } catch (_) {
+      try {
+        const cached = await offlineGet('kv', 'sellerCategories');
+        cats = cached?.categorias || [];
+        if (cats.length) window.sellerCategories = cats;
+      } catch (_2) {
+        cats = [];
+      }
+    }
+  }
+  const sortedCats = (Array.isArray(cats) ? cats : [])
+    .filter(c => c && (c.ativo === undefined || Number(c.ativo) === 1))
+    .slice()
+    .sort((a, b) => (Number(a.ordem ?? 0) - Number(b.ordem ?? 0)) || String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'));
+
+  modal(modeTitle, `
+    <div class="form">
+      <div class="field" style="grid-column:1/-1">
+        <label>Filtrar por categoria</label>
+        <select id="sellerPortfolioCatSelect" class="field-input">
+          <option value="">Todas as categorias (Catálogo completo)</option>
+          ${sortedCats.map(c => `<option value="${esc(c.id)}">${esc(c.nome)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="actions" style="grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px;margin-top:8px">
+        <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+        <button type="button" class="btn primary" id="btnConfirmSellerPortfolioCat">Gerar Portfólio</button>
+      </div>
+    </div>
+  `, '460px');
+
+  const btn = document.getElementById('btnConfirmSellerPortfolioCat');
+  if (btn) {
+    btn.onclick = () => {
+      const sel = document.getElementById('sellerPortfolioCatSelect');
+      const catId = String(sel?.value || '').trim();
+      const chosen = catId ? sortedCats.find(c => String(c.id) === catId) : null;
+      const modeSlug = safeMode === 'noprice' ? 'sem-precos' : 'cliente';
+      const catSlug = chosen ? (slugifySellerPortfolioSegment(chosen.nome) || 'categoria') : '';
+      const filename = catId
+        ? `portfolio-xiquim-vargas-${catSlug}-${modeSlug}.pdf`
+        : `portfolio-xiquim-vargas-${modeSlug}.pdf`;
+      const url = `/api/catalog/portfolio.pdf?mode=${safeMode}` + (catId ? `&category_id=${encodeURIComponent(catId)}` : '');
+      closeModal();
+      downloadAuthFile(url, filename);
+    };
+  }
+}
+function exportSellerPortfolioPdf(mode) {
+  return openSellerPortfolioCategoryModal(mode);
+}
+window.openSellerPortfolioCategoryModal = openSellerPortfolioCategoryModal;
 window.exportSellerPortfolioPdf = exportSellerPortfolioPdf;
 window._storePendingIntent = window._storePendingIntent || null;
 window._storeAuthBannerMsg = window._storeAuthBannerMsg || '';

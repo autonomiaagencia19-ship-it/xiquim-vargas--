@@ -3,7 +3,7 @@ import http from 'node:http'; import crypto from 'node:crypto'; import fs from '
 import { db, one, all, run, tx, id, audit, setAuditCallback, STORAGE } from './src/db.js';
 import { formatBrasiliaDateTime, formatBrasiliaDate, formatBrasiliaTime, getBrasiliaNow, getBrasiliaParts, getBrasiliaIsoDate, getWeekdayFromIso, formatShortBrDate, BRASILIA_TZ } from './src/timezone.js';
 import { normalizeBairroKey, normalizeDayKey, normalizeHolidays, calculateDeliveryForecast, upsertForecastInObservacoes, parseForecastFromObservacoes, preserveForecastOnObsUpdate } from './src/delivery-forecast.js';
-import { getSetupStatus, consumeSetupToken, setupUrl } from './src/setup.js'; import { hashPassword, verifyPassword, sign, auth, requireRole as baseRequireRole } from './src/auth.js'; import { makeOrderPdf, makeCatalogPdf, makeStockPdf, makeLoadingListPdf } from './src/pdf.js'; import { generatePortfolioPdfFile } from './src/portfolioPdf.js'; import { assertString, assertInt, assertMoney, assertEmail, assertEnum, assertCoordinate, slugify } from './src/security.js';
+import { getSetupStatus, consumeSetupToken, setupUrl } from './src/setup.js'; import { hashPassword, verifyPassword, sign, auth, requireRole as baseRequireRole } from './src/auth.js'; import { makeOrderPdf, makeCatalogPdf, makeStockPdf, makeLoadingListPdf } from './src/pdf.js'; import { generatePortfolioPdfFile, buildPortfolioPdfBuffer } from './src/portfolioPdf.js'; import { assertString, assertInt, assertMoney, assertEmail, assertEnum, assertCoordinate, slugify } from './src/security.js';
 import { askAdministrativeAI, getGroqConfig } from './src/ai.js';
 import { calculateRouteSequence } from './src/routing.js';
 const PORT = Number(process.env.PORT || 3000); const publicDir = path.join(process.cwd(), 'public');
@@ -230,7 +230,16 @@ function portfolioExportFile(mode) {
   return path.join(STORAGE, 'exports', `portfolio-${mode}.pdf`);
 }
 
-function listPortfolioItems() {
+function listPortfolioItems(options = {}) {
+  const categoryIds = Array.isArray(options?.categoryIds)
+    ? [...new Set(options.categoryIds.map(v => String(v || '').trim()).filter(Boolean))]
+    : [];
+  const params = [];
+  let categoryFilterSql = '';
+  if (categoryIds.length > 0) {
+    categoryFilterSql = ` AND p.categoria_id IN (${categoryIds.map(() => '?').join(',')})`;
+    params.push(...categoryIds);
+  }
   const massTableId = getActiveMassPriceTableAll();
   const rows = all(`
     SELECT
@@ -254,9 +263,9 @@ function listPortfolioItems() {
       ) AS promocao_preco
     FROM produtos p
     LEFT JOIN categorias c ON c.id = p.categoria_id
-    WHERE p.ativo = 1
+    WHERE p.ativo = 1${categoryFilterSql}
     ORDER BY COALESCE(c.ordem, 999999) ASC, COALESCE(c.nome, '') ASC, p.nome ASC
-  `);
+  `, params);
 
   const wholesaleByProduct = new Map();
   if (massTableId) {
@@ -472,6 +481,30 @@ async function ensurePortfolioPdfReady(requestedMode) {
 
     return targetFile;
   }
+}
+
+async function generateFilteredPortfolioPdfBuffer(items, mode) {
+  while (portfolioGenerationPromise || isGeneratingPortfolio) {
+    if (portfolioGenerationPromise) {
+      await portfolioGenerationPromise;
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+  isGeneratingPortfolio = true;
+  const runPromise = (async () => {
+    try {
+      return await buildPortfolioPdfBuffer(items, {
+        mode,
+        storageDir: STORAGE
+      });
+    } finally {
+      isGeneratingPortfolio = false;
+      portfolioGenerationPromise = null;
+    }
+  })();
+  portfolioGenerationPromise = runPromise;
+  return await runPromise;
 }
 const DEFAULT_CITY_NAME = 'Governador Valadares';
 const DEFAULT_STATE_UF = 'MG';
@@ -1045,6 +1078,45 @@ async function route(req, res) {
       if (mode === 'editable') {
         requireRole(req, ['admin']);
       }
+      const rawCategoryIds = [];
+      const singleCategoryId = u.searchParams.get('category_id');
+      if (singleCategoryId) rawCategoryIds.push(...String(singleCategoryId).split(','));
+      const multiCategoryIds = u.searchParams.get('category_ids');
+      if (multiCategoryIds) rawCategoryIds.push(...String(multiCategoryIds).split(','));
+      const categoryIds = [...new Set(rawCategoryIds.map(v => v.trim()).filter(Boolean))];
+
+      if (categoryIds.length > 0) {
+        const placeholders = categoryIds.map(() => '?').join(',');
+        const activeCategories = all(
+          `SELECT id, nome FROM categorias WHERE ativo = 1 AND id IN (${placeholders}) ORDER BY ordem ASC, nome ASC`,
+          categoryIds
+        );
+        if (activeCategories.length === 0) {
+          return send(res, 404, { error: 'Categoria não encontrada ou inativa.' });
+        }
+        const activeCategoryIds = activeCategories.map(c => c.id);
+        const items = listPortfolioItems({ categoryIds: activeCategoryIds });
+        if (items.length === 0) {
+          return send(res, 404, { error: 'Nenhum produto ativo encontrado nesta categoria.' });
+        }
+        const filename = activeCategories.length === 1
+          ? `portfolio-xiquim-vargas-${slugify(activeCategories[0].nome) || 'categoria'}-${mode}.pdf`
+          : `portfolio-xiquim-vargas-categorias-${mode}.pdf`;
+        if (u.searchParams.get('check') === '1') {
+          return send(res, 200, { ok: true, filename, count: items.length });
+        }
+        const buf = await generateFilteredPortfolioPdfBuffer(items, mode);
+        res.writeHead(200, {
+          'content-type': 'application/pdf',
+          'content-length': String(buf.length),
+          'content-disposition': `attachment; filename="${filename}"`,
+          'access-control-allow-origin': '*',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff'
+        });
+        return res.end(buf);
+      }
+
       const file = await ensurePortfolioPdfReady(mode);
       const stat = fs.statSync(file);
       res.writeHead(200, {

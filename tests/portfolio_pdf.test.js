@@ -93,6 +93,9 @@ const FAKE_WEBP_DATA_URL = 'data:image/webp;base64,' + Buffer.from('RIFF\x1a\x00
 describe('Visual Portfolio PDF Engine (3 Modes)', () => {
   let adminToken;
   let sellerToken;
+  let cat1Id;
+  let cat2Id;
+  let emptyCatId;
   let tableId;
   let promoValidId;
   let promoIgnoredId;
@@ -125,6 +128,13 @@ describe('Visual Portfolio PDF Engine (3 Modes)', () => {
       .post('/api/categories')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ nome: 'Snacks', ordem: 2 })).body.item;
+    const emptyCat = (await request(server)
+      .post('/api/categories')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ nome: 'Categoria Vazia Sem Ativos', ordem: 3 })).body.item;
+    cat1Id = cat1.id;
+    cat2Id = cat2.id;
+    emptyCatId = emptyCat.id;
 
     // 1. Produto com promoção válida (< preco_base) e preço atacado
     promoValidId = (await request(server)
@@ -416,5 +426,121 @@ describe('Visual Portfolio PDF Engine (3 Modes)', () => {
     expect(resAfterScheduled.status).toBe(200);
     const docAfterScheduled = await PDFDocument.load(resAfterScheduled.body);
     expect(docAfterScheduled.getForm().getTextField(`varejo_${scheduledPromoProdId}`).getText()).toBe('7,25');
+  });
+
+  it('7. Filtro por category_id único (client/noprice/editable) preserva cache completo e slug seguro', async () => {
+    const warmClient = await request(server)
+      .get('/api/catalog/portfolio.pdf?mode=client')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse(binaryResponseParser);
+    expect(warmClient.status).toBe(200);
+
+    const exportsDir = path.join(STORAGE, 'exports');
+    const exportsBefore = fs.readdirSync(exportsDir).sort();
+    const clientFile = path.join(exportsDir, 'portfolio-client.pdf');
+    const clientStatBefore = fs.statSync(clientFile);
+    const clientBytesBefore = fs.readFileSync(clientFile);
+    const dirtyBefore = db.prepare("SELECT valor FROM configuracoes WHERE chave='portfolio_pdf_dirty'").get()?.valor;
+
+    const resClient = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=client&category_id=${cat2Id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse(binaryResponseParser);
+    expect(resClient.status).toBe(200);
+    expect(resClient.headers['content-disposition']).toContain('portfolio-xiquim-vargas-snacks-client.pdf');
+    const docClient = await PDFDocument.load(resClient.body);
+    expect(docClient.getPageCount()).toBe(1);
+    expect(docClient.getForm().getFields().length).toBe(0);
+    const txtClient = extractPdfLibText(docClient);
+    expect(txtClient).toContain('Batata Chips 100g');
+    expect(txtClient).toContain('Amendoim Salgado 150g');
+    expect(txtClient).toContain('Chocolate Ao Leite 90g');
+    expect(txtClient).not.toContain('Refrigerante Cola 2L');
+    expect(txtClient).not.toContain('Item Extra Sem Categoria');
+
+    const resNoPrice = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=noprice&category_id=${cat2Id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse(binaryResponseParser);
+    expect(resNoPrice.status).toBe(200);
+    expect(resNoPrice.headers['content-disposition']).toContain('portfolio-xiquim-vargas-snacks-noprice.pdf');
+    const docNoPrice = await PDFDocument.load(resNoPrice.body);
+    expect(docNoPrice.getPageCount()).toBe(1);
+    expect(docNoPrice.getForm().getFields().length).toBe(0);
+    const txtNoPrice = extractPdfLibText(docNoPrice);
+    expect(txtNoPrice).toContain('Batata Chips 100g');
+    expect(txtNoPrice).not.toContain('VAREJO:');
+    expect(txtNoPrice).not.toContain('ATACADO:');
+
+    const resEditable = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=editable&category_id=${cat2Id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse(binaryResponseParser);
+    expect(resEditable.status).toBe(200);
+    expect(resEditable.headers['content-disposition']).toContain('portfolio-xiquim-vargas-snacks-editable.pdf');
+    const docEditable = await PDFDocument.load(resEditable.body);
+    const fieldNames = docEditable.getForm().getFields().map(f => f.getName());
+    expect(fieldNames).toContain(`varejo_${zeroByteImgProdId}`);
+    expect(fieldNames).not.toContain(`varejo_${promoValidId}`);
+
+    expect(fs.readdirSync(exportsDir).sort()).toEqual(exportsBefore);
+    expect(fs.statSync(clientFile).mtimeMs).toBe(clientStatBefore.mtimeMs);
+    expect(fs.readFileSync(clientFile).equals(clientBytesBefore)).toBe(true);
+    expect(db.prepare("SELECT valor FROM configuracoes WHERE chave='portfolio_pdf_dirty'").get()?.valor).toBe(dirtyBefore);
+  });
+
+  it('8. Filtro por category_ids múltiplos combina categorias sem incluir sem-categoria', async () => {
+    const res = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=client&category_ids=${cat1Id},${cat2Id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse(binaryResponseParser);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toContain('portfolio-xiquim-vargas-categorias-client.pdf');
+    const doc = await PDFDocument.load(res.body);
+    expect(doc.getPageCount()).toBe(1); // 4 (cat1) + 3 (cat2) = 7 itens <= 9
+    const text = extractPdfLibText(doc);
+    expect(text).toContain('Refrigerante Cola 2L');
+    expect(text).toContain('Batata Chips 100g');
+    expect(text).not.toContain('Item Extra Sem Categoria');
+  });
+
+  it('9. RBAC com filtro ativo: seller recebe 200 em client/noprice e 403 em editable', async () => {
+    const sellerClient = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=client&category_id=${cat1Id}`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .buffer(true)
+      .parse(binaryResponseParser);
+    expect(sellerClient.status).toBe(200);
+
+    const sellerNoPrice = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=noprice&category_id=${cat1Id}`)
+      .set('Authorization', `Bearer ${sellerToken}`)
+      .buffer(true)
+      .parse(binaryResponseParser);
+    expect(sellerNoPrice.status).toBe(200);
+
+    const sellerEditable = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=editable&category_id=${cat1Id}`)
+      .set('Authorization', `Bearer ${sellerToken}`);
+    expect(sellerEditable.status).toBe(403);
+  });
+
+  it('10. Categoria ativa sem produtos ativos e categoria inexistente retornam 404 JSON amigável', async () => {
+    const emptyRes = await request(server)
+      .get(`/api/catalog/portfolio.pdf?mode=client&category_id=${emptyCatId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(emptyRes.status).toBe(404);
+    expect(emptyRes.body?.error).toBe('Nenhum produto ativo encontrado nesta categoria.');
+
+    const missingRes = await request(server)
+      .get('/api/catalog/portfolio.pdf?mode=client&category_id=cat-inexistente-999')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(missingRes.status).toBe(404);
+    expect(missingRes.body?.error).toBe('Categoria não encontrada ou inativa.');
   });
 });
