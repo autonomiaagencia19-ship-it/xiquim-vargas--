@@ -311,7 +311,9 @@ async function refreshCurrentViewSilently(eventType, payload) {
             if (originVal && $('#ordersOriginFilter')) { $('#ordersOriginFilter').value = originVal }
             filterTowerOrders();
           } else if (window._ordersOrigin === 'VENDEDOR' && window._selectedSellerForOrders) {
+            const sVal = $('#ordersSearch')?.value;
             renderOrdersList(null);
+            if (sVal && $('#ordersSearch')) { $('#ordersSearch').value = sVal; }
             filterTowerOrders();
           } else {
             const mainOriginVal = $('#ordersMainOriginFilter')?.value;
@@ -649,6 +651,63 @@ async function downloadDatabaseBackup() {
   }
 }
 window.downloadDatabaseBackup = downloadDatabaseBackup;
+window._serverRestartInFlight = false;
+window.requestServerRestart = async () => {
+  if (window._serverRestartInFlight) return;
+  if (!navigator.onLine) {
+    toast('Sem conexão com a internet. Não é possível reiniciar o servidor offline.', true);
+    return;
+  }
+  modal(
+    'Reiniciar Servidor',
+    `<div style="display:grid;gap:14px">
+      <p style="margin:0;color:#e2e8f0;line-height:1.5">
+        Esta ação solicitará o reinício imediato do servidor na Render. Durante o processo, o sistema ficará temporariamente indisponível por aproximadamente <strong>15–30 segundos</strong>.
+      </p>
+      <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap">
+        <button type="button" class="btn" onclick="closeModal()">Cancelar</button>
+        <button type="button" id="confirmServerRestartBtn" class="btn danger" onclick="window._confirmServerRestart()">Confirmar reinício</button>
+      </div>
+    </div>`,
+    '480px'
+  );
+};
+window._confirmServerRestart = async () => {
+  if (window._serverRestartInFlight) return;
+  if (!navigator.onLine) {
+    toast('Sem conexão com a internet. Não é possível reiniciar o servidor offline.', true);
+    return;
+  }
+  window._serverRestartInFlight = true;
+  const topBtn = document.getElementById('btnRestartServer');
+  const confirmBtn = document.getElementById('confirmServerRestartBtn');
+  if (topBtn) topBtn.disabled = true;
+  if (confirmBtn) confirmBtn.disabled = true;
+  try {
+    const r = await fetch(API + '/api/admin/system/restart', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer ' + token
+      },
+      body: JSON.stringify({})
+    });
+    let data = null;
+    try { data = await r.json(); } catch { }
+    if (r.ok) {
+      closeModal();
+      toast(data?.message || 'Reinício solicitado. Aguarde alguns segundos.');
+    } else {
+      toast(data?.error || ('HTTP ' + r.status), true);
+    }
+  } catch (e) {
+    toast(e?.message || 'Erro ao solicitar reinício do servidor.', true);
+  } finally {
+    window._serverRestartInFlight = false;
+    if (topBtn) topBtn.disabled = false;
+    if (confirmBtn) confirmBtn.disabled = false;
+  }
+};
 function logout() { if (typeof window.cleanupWebDeliveryReviewMonitor === 'function') window.cleanupWebDeliveryReviewMonitor(); localStorage.removeItem('xv_token'); localStorage.removeItem('xv_user'); token = null; me = null; roleLoginPage('Administrador Geral') }
 async function boot() {
   if (!token) { try { const st = await fetch(API + '/api/setup/status', { cache: 'no-store' }).then(r => r.json()); if (st.required) return setupPage(st) } catch { } return roleLoginPage('Administrador Geral') }
@@ -686,7 +745,7 @@ async function boot() {
 function setupPage(status) { const q = new URLSearchParams(location.search); const setupToken = q.get('setup') || ''; document.body.innerHTML = `<div class="login"><div class="loginbox"><img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas"><h1>Primeiro acesso</h1><p style="color:#ffffff">Este ERP ainda não foi configurado. Crie agora o administrador principal. Não existe uma senha fixa de fábrica.</p>${setupToken ? `<form id="setupForm"><div class="field"><label>Nome do administrador</label><input name="nome" required maxlength="180"></div><br><div class="field"><label>E-mail</label><input name="email" type="email" required autocomplete="email"></div><br><div class="field"><label>Senha</label><div style="display:flex;gap:6px"><input name="password" type="password" minlength="10" required autocomplete="new-password" style="flex:1"><button type="button" class="btn" tabindex="-1" onclick="const x=this.previousElementSibling; x.type=x.type==='password'?'text':'password'">👁</button></div><small style="display:block;margin-top:6px;color:#e2e8f0">Use pelo menos 10 caracteres.</small></div><br><button class="btn primary" style="width:100%">Criar administrador e entrar</button></form>` : `<div class="panel" style="margin-top:18px"><strong>Configuração inicial protegida</strong><p style="color:#ffffff">Abra o link de primeiro acesso exibido nos logs do serviço no Render. Esse link é criado uma única vez e deixa de funcionar depois que o administrador é criado.</p></div>`}<div id="toast" class="toast"></div></div></div>`; if (setupToken) { $('#setupForm').onsubmit = async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.currentTarget)); b.setup_token = setupToken; try { const x = await fetch('/api/setup/initialize', { method: 'POST', headers: { 'content-type': 'application/json', 'x-setup-token': setupToken }, body: JSON.stringify(b) }); const out = await x.json(); if (!x.ok) throw new Error(out.error || 'Não foi possível concluir a configuração'); token = out.token; safeStorageSet('xv_token', token); history.replaceState({}, '', '/admin'); location.reload() } catch (err) { toast(err.message) } } } }
 
 const menu = [['Visão Geral', 'home'], ['Catálogo', 'products'], ['Tabelas de preço', 'prices'], ['Estoque Inteligente', 'stock'], ['Clientes & CRM', 'clients'], ['Pedidos', 'orders'], ['Logística', 'logistics'], ['Fornecedores', 'suppliers'], ['Compra e Recebimento de Mercadorias', 'inbound'], ['Vendedores', 'sellers'], ['Relatórios', 'reports'], ['Auditoria', 'audit'], ['Usuários', 'users'], ['IA Administrativa', 'ai']];
-function shell() { const dot = '•'; const groups = [['Operação', [[dot, 'Visão Geral', 'home'], [dot, 'Pedidos', 'orders'], [dot, 'Catálogo', 'products'], [dot, 'Loja Online', 'store'], [dot, 'Estoque Inteligente', 'stock'], [dot, 'Clientes & CRM', 'clients'], [dot, 'Logística', 'logistics']]], ['Suprimentos', [[dot, 'Fornecedores', 'suppliers'], [dot, 'Compra e Recebimento de Mercadorias', 'inbound']]], ['Gestão', [[dot, 'Vendedores', 'sellers'], [dot, 'Usuários', 'users'], [dot, 'Tabelas de preço', 'prices'], [dot, 'Relatórios', 'reports']]], ['Governança', [[dot, 'Auditoria', 'audit'], [dot, 'IA Administrativa', 'ai']]]]; return `<div class="app"><aside class="sidebar"><img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas ERP"><div class="group">Torre de Controle</div>${groups.map(([title, items]) => `<div class="group">${title}</div><div class="nav">${items.map(([i, l, k]) => `<button data-view="${k}"><span style="width:16px;text-align:center;font-size:16px;line-height:1;display:inline-block">${i}</span>${l}</button>`).join('')}</div>`).join('')}<div class="group">Sessão & Backup</div><div class="nav"><button onclick="downloadDatabaseBackup()"><span style="width:16px;text-align:center;font-size:16px;line-height:1;display:inline-block">•</span>Baixar Banco de Dados</button><button onclick="logout()"><span style="width:16px;text-align:center;font-size:16px;line-height:1;display:inline-block">•</span>Sair</button></div></aside><main class="main"><div class="topbar"><div class="brand-dark"><button class="mobile-back-btn btn" onclick="window.showSidebar()">← Voltar</button><div><h1 id="title">Visão Geral</h1></div></div><div class="topbar-actions"><button type="button" class="btn" style="padding:5px 10px;font-size:12px;margin-right:6px" onclick="downloadDatabaseBackup()" title="Baixar cópia completa do banco de dados SQLite ativo">Baixar Banco de Dados</button><span id="offlineIndicator" style="display:${navigator.onLine ? 'none' : 'inline-flex'};background:#e11d48;color:#fff;font-weight:700;font-size:11px;padding:3px 8px;border-radius:12px;margin-right:6px">OFFLINE</span><span class="badge">${esc(ROLE_LABELS[me?.role] || me?.role || 'Administrador')}</span></div></div><div id="view"></div></main></div><div id="toast" class="toast"></div>` }
+function shell() { const dot = '•'; const groups = [['Operação', [[dot, 'Visão Geral', 'home'], [dot, 'Pedidos', 'orders'], [dot, 'Catálogo', 'products'], [dot, 'Loja Online', 'store'], [dot, 'Estoque Inteligente', 'stock'], [dot, 'Clientes & CRM', 'clients'], [dot, 'Logística', 'logistics']]], ['Suprimentos', [[dot, 'Fornecedores', 'suppliers'], [dot, 'Compra e Recebimento de Mercadorias', 'inbound']]], ['Gestão', [[dot, 'Vendedores', 'sellers'], [dot, 'Usuários', 'users'], [dot, 'Tabelas de preço', 'prices'], [dot, 'Relatórios', 'reports']]], ['Governança', [[dot, 'Auditoria', 'audit'], [dot, 'IA Administrativa', 'ai']]]]; return `<div class="app"><aside class="sidebar"><img class="xv-logo" src="/assets/institucional/01_Logo_Xiquim_Vargas_HD.png" alt="Xiquim Vargas ERP"><div class="group">Torre de Controle</div>${groups.map(([title, items]) => `<div class="group">${title}</div><div class="nav">${items.map(([i, l, k]) => `<button data-view="${k}"><span style="width:16px;text-align:center;font-size:16px;line-height:1;display:inline-block">${i}</span>${l}</button>`).join('')}</div>`).join('')}<div class="group">Sessão & Backup</div><div class="nav"><button onclick="downloadDatabaseBackup()"><span style="width:16px;text-align:center;font-size:16px;line-height:1;display:inline-block">•</span>Baixar Banco de Dados</button><button onclick="logout()"><span style="width:16px;text-align:center;font-size:16px;line-height:1;display:inline-block">•</span>Sair</button></div></aside><main class="main"><div class="topbar"><div class="brand-dark"><button class="mobile-back-btn btn" onclick="window.showSidebar()">← Voltar</button><div><h1 id="title">Visão Geral</h1></div></div><div class="topbar-actions"><button type="button" class="btn" style="padding:5px 10px;font-size:12px;margin-right:6px" onclick="downloadDatabaseBackup()" title="Baixar cópia completa do banco de dados SQLite ativo">Baixar Banco de Dados</button>${me?.role === 'admin' ? `<button type="button" id="btnRestartServer" class="btn danger" style="padding:5px 10px;font-size:12px;margin-right:6px" onclick="requestServerRestart()" title="Solicitar reinício do servidor na Render">↻ Reiniciar Servidor</button>` : ''}<span id="offlineIndicator" style="display:${navigator.onLine ? 'none' : 'inline-flex'};background:#e11d48;color:#fff;font-weight:700;font-size:11px;padding:3px 8px;border-radius:12px;margin-right:6px">OFFLINE</span><span class="badge">${esc(ROLE_LABELS[me?.role] || me?.role || 'Administrador')}</span></div></div><div id="view"></div></main></div><div id="toast" class="toast"></div>` }
 async function render() { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => { }); Realtime.init((type, payload) => refreshCurrentViewSilently(type, payload)); document.body.innerHTML = shell(); window.showSidebar = () => document.querySelector('.app').classList.remove('view-open'); document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { document.querySelector('.app').classList.add('view-open'); show(b.dataset.view) }); const h = location.hash.slice(1); if (h && window.innerWidth <= 800) document.querySelector('.app').classList.add('view-open'); await show(h || 'home'); if (typeof window.startWebDeliveryReviewMonitor === 'function') window.startWebDeliveryReviewMonitor(); }
 let _showSeq = 0; async function show(view) { const seq = ++_showSeq; document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view)); $('#title').textContent = ({ home: 'Visão Geral', products: 'Catálogo', stock: 'Estoque Inteligente', clients: 'Clientes & CRM', orders: 'Pedidos', users: 'Usuários', sellers: 'Vendedores', logistics: 'Logística', suppliers: 'Fornecedores', inbound: 'Compra e Recebimento de Mercadorias', reports: 'Relatórios', store: 'Loja Online', audit: 'Auditoria', prices: 'Tabelas de preço', ai: 'IA Administrativa' })[view] || view; location.hash = view; const org = $('#view'); if (!org) return; org.innerHTML = '<div class="panel">Carregando...</div>'; const v = new Proxy(org, { set(t, p, val) { if (seq !== _showSeq) return true; t[p] = val; return true }, get(t, p) { const val = t[p]; return typeof val === 'function' ? val.bind(t) : val } }); try { if (view === 'home') return await home(v); if (view === 'products') return await products(v); if (view === 'prices') return await prices(v); if (view === 'store') return await storeSettings(v); if (view === 'stock') return await stock(v); if (view === 'clients') return await clients(v); if (view === 'orders') return await orders(v); if (view === 'users') return await users(v); if (view === 'sellers') return await sellers(v); if (view === 'logistics') return await logistics(v); if (view === 'suppliers') return await suppliers(v); if (view === 'inbound') return await inbound(v); if (view === 'reports') return await reports(v); if (view === 'audit') return await auditView(v); if (view === 'ai') return await ai(v) } catch (e) { if (seq === _showSeq) org.innerHTML = `<div class="panel">Erro: ${esc(e.message)}</div>` } }
 /* ==========================================================================
@@ -2578,6 +2637,62 @@ function addOrderCatalogItem(id, qtyToAdd = 1) {
   if (window.orderEditItems.has(id)) { window.orderEditItems.get(id).quantidade = Math.max(window.orderEditItems.get(id).quantidade + qtyToAdd, qtyToAdd) } else window.orderEditItems.set(id, { produto_id: id, quantidade: qtyToAdd, nome: p.nome });
   renderOrderEditItems(); filterOrderCatalog($('#orderCatalogSearch'));
 }
+function getOrderBrasiliaIsoDate(createdAt) {
+  if (!createdAt) return '';
+  let s = String(createdAt).trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{10,13}$/.test(s)) s = Number(s);
+  else if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(d);
+}
+window.getOrderBrasiliaIsoDate = getOrderBrasiliaIsoDate;
+
+function orderMatchesPeriod(order, state) {
+  if (!state || state.mode === 'geral' || (!state.inicio && !state.fim)) return true;
+  const d = getOrderBrasiliaIsoDate(order?.created_at);
+  if (!d) return false;
+  return (!state.inicio || d >= state.inicio) && (!state.fim || d <= state.fim);
+}
+window.orderMatchesPeriod = orderMatchesPeriod;
+
+function getDefaultOrdersPeriodState() {
+  return {
+    ...window.getDefaultPeriodState(),
+    mode: 'geral',
+    inicio: '',
+    fim: '',
+    label: 'Todo o período'
+  };
+}
+window.getDefaultOrdersPeriodState = getDefaultOrdersPeriodState;
+
+window.onOrdersPeriodChanged = function (state) {
+  window._ordersPeriodState = { ...state };
+  if (document.querySelector('#ordersTableContainer') || document.querySelector('#ordersSellerDashboardContainer')) {
+    const widgetBox = document.getElementById('ordersPeriodWidget_box');
+    if (widgetBox) {
+      widgetBox.outerHTML = window.renderPeriodFilterComponent('ordersPeriodWidget', window._ordersPeriodState, 'onOrdersPeriodChanged');
+    }
+    filterTowerOrders();
+  } else if (typeof window.renderOrdersDashboard === 'function') {
+    const mainOriginVal = $('#ordersMainOriginFilter')?.value || '';
+    window._ordersOrigin = mainOriginVal;
+    window.renderOrdersDashboard();
+    if (mainOriginVal && $('#ordersMainOriginFilter')) {
+      $('#ordersMainOriginFilter').value = mainOriginVal;
+      onMainOrdersOriginFilter(mainOriginVal);
+    }
+  }
+};
+
 window.getSellersSummaryForOrders = function (ordersList) {
   const sellersMap = new Map();
   for (const u of (window._sellerUsers || [])) {
@@ -2680,11 +2795,12 @@ window.onMainOrdersOriginFilter = function (val) {
   window._selectedSellerForOrders = null;
   const content = $('#ordersMainContent');
   if (!content) return;
+  const periodOrders = (window._ordersItems || []).filter(o => orderMatchesPeriod(o, window._ordersPeriodState));
   if (val === 'VENDEDOR') {
-    const sellers = getSellersSummaryForOrders(window._ordersItems);
+    const sellers = getSellersSummaryForOrders(periodOrders);
     content.innerHTML = renderSellersCardsHtml(sellers, 'Operação Geral');
   } else if (val === 'BALCAO' || val === 'WEB') {
-    const filtered = window._ordersItems.filter(i => i.origem === val);
+    const filtered = periodOrders.filter(i => i.origem === val);
     const pCount = filtered.filter(i => i.status === 'PENDENTE').length;
     const sCount = filtered.filter(i => i.status === 'SEPARACAO').length;
     const rCount = filtered.filter(i => i.status === 'ROTA').length;
@@ -2708,10 +2824,10 @@ window.onMainOrdersOriginFilter = function (val) {
       `;
     }
   } else {
-    const pendentes = window._ordersItems.filter(i => i.status === 'PENDENTE').length;
-    const separacao = window._ordersItems.filter(i => i.status === 'SEPARACAO').length;
-    const rota = window._ordersItems.filter(i => i.status === 'ROTA').length;
-    const concluidos = window._ordersItems.filter(i => i.status === 'CONCLUIDO').length;
+    const pendentes = periodOrders.filter(i => i.status === 'PENDENTE').length;
+    const separacao = periodOrders.filter(i => i.status === 'SEPARACAO').length;
+    const rota = periodOrders.filter(i => i.status === 'ROTA').length;
+    const concluidos = periodOrders.filter(i => i.status === 'CONCLUIDO').length;
     content.innerHTML = `
       <div class="grid" style="margin-top:14px">
         <div class="card" style="cursor:pointer;border-top:4px solid #f59e0b" onclick="renderOrdersList('PENDENTE')"><h3 style="margin-top:0">Pendentes</h3><p class="muted">${pendentes} pedido(s) aguardando</p></div>
@@ -2732,16 +2848,19 @@ async function orders(v) {
   window._sellerUsers = (usersRes.items || []).filter(u => u.role === 'seller' && u.ativo);
   window._selectedSellerForOrders = null;
   window._ordersOrigin = '';
+  window._ordersPeriodState = getDefaultOrdersPeriodState();
 
   window.renderOrdersDashboard = function () {
     window.currentOrdersStatus = null;
     window._selectedSellerForOrders = null;
-    const pendentes = window._ordersItems.filter(i => i.status === 'PENDENTE').length;
-    const separacao = window._ordersItems.filter(i => i.status === 'SEPARACAO').length;
-    const rota = window._ordersItems.filter(i => i.status === 'ROTA').length;
-    const concluidos = window._ordersItems.filter(i => i.status === 'CONCLUIDO').length;
+    const periodOrders = (window._ordersItems || []).filter(o => orderMatchesPeriod(o, window._ordersPeriodState));
+    const pendentes = periodOrders.filter(i => i.status === 'PENDENTE').length;
+    const separacao = periodOrders.filter(i => i.status === 'SEPARACAO').length;
+    const rota = periodOrders.filter(i => i.status === 'ROTA').length;
+    const concluidos = periodOrders.filter(i => i.status === 'CONCLUIDO').length;
 
     v.innerHTML = `
+      ${window.renderPeriodFilterComponent('ordersPeriodWidget', window._ordersPeriodState, 'onOrdersPeriodChanged')}
       <div class="panel orders-toolbar">
         <div class="panel-title">
           <div>
@@ -2828,7 +2947,7 @@ async function orders(v) {
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; border-bottom:1px solid #f1f5f9; padding-bottom:10px">
             <div style="display:flex; align-items:center; gap:10px">
               <strong style="color:#059669; font-size:16px">📍 ${esc(bName)}</strong>
-              <span class="badge" style="background:rgba(16,185,129,0.12); color:#059669; font-weight:750; border:1px solid rgba(16,185,129,0.25)">
+              <span class="badge orders-neighborhood-badge" style="background:rgba(16,185,129,0.12); color:#059669; font-weight:750; border:1px solid rgba(16,185,129,0.25)">
                 ${bOrders.length} pedido(s) · ${brl(bTotal)}
               </span>
             </div>
@@ -2845,6 +2964,7 @@ async function orders(v) {
                 <tr>
                   ${status === 'PENDENTE' ? '<th style="width:40px">Sel.</th>' : ''}
                   <th>Número</th>
+                  <th>Data</th>
                   <th>Cliente</th>
                   <th>Origem / Vendedor</th>
                   <th>Total</th>
@@ -2860,9 +2980,10 @@ async function orders(v) {
         if (status === 'PENDENTE') tdCb = `<td><input type="checkbox" class="order-cb" value="${x.id}"></td>`;
         const sellerName = x.vendedor_nome || x.operador_nome || '';
         return `
-                    <tr data-order-search="${esc([x.numero, x.nome_fantasia || x.cliente_nome, x.origem, sellerName, bName].join(' ').toLowerCase())}" data-order-origin="${esc(x.origem || '')}" data-order-seller="${esc(sellerName)}">
+                    <tr data-order-search="${esc([x.numero, x.nome_fantasia || x.cliente_nome, x.origem, sellerName, bName].join(' ').toLowerCase())}" data-order-origin="${esc(x.origem || '')}" data-order-seller="${esc(sellerName)}" data-order-date="${getOrderBrasiliaIsoDate(x.created_at)}" data-order-total="${Number(x.total || 0)}">
                       ${tdCb}
                       <td><strong>${esc(x.numero)}</strong></td>
+                      <td style="white-space:nowrap;font-size:12px">${x.created_at ? formatBrasiliaDateTime(x.created_at) : '-'}</td>
                       <td>${esc(x.nome_fantasia || x.cliente_nome || 'Cliente não identificado')}</td>
                       <td>${esc(x.origem || '-')}${x.origem === 'VENDEDOR' && sellerName ? `<br><small style="color:var(--xv-brand-orange,#f45a08);font-weight:650">👤 ${esc(sellerName)}</small>` : ''}${x.origem === 'BALCAO' ? `<br><small style="color:${x.modalidade_entrega === 'ENTREGA' ? '#7c3aed' : '#059669'};font-weight:700">${x.modalidade_entrega === 'ENTREGA' ? '🚚 Balcão — Entrega' : '🏪 Retirada no Balcão'}${x.operador_nome ? ' · ' + esc(x.operador_nome) : ''}</small>` : ''}</td>
                       <td>${brl(x.total)}</td>
@@ -2886,6 +3007,7 @@ async function orders(v) {
     }).join('') : `<div class="empty-state" style="margin-top:14px">Nenhum pedido encontrado.</div>`;
 
     v.innerHTML = `
+      ${window.renderPeriodFilterComponent('ordersPeriodWidget', window._ordersPeriodState, 'onOrdersPeriodChanged')}
       <div class="panel orders-toolbar">
         <div class="panel-title">
           <div style="display:flex;align-items:center;gap:12px">
@@ -2929,13 +3051,15 @@ function filterTowerOrders() {
   const tableContainer = $('#ordersTableContainer');
   const activeSellerBar = $('#ordersActiveSellerBar');
   const batchBtn = $('#ordersBatchBtn');
+  const periodState = window._ordersPeriodState;
+  const hasPeriodFilter = Boolean(periodState && periodState.mode !== 'geral' && (periodState.inicio || periodState.fim));
 
   if (oFilter === 'VENDEDOR') {
     if (!window._selectedSellerForOrders) {
       if (dashContainer) {
-        const statusOrders = (window.currentOrdersStatus !== undefined && window.currentOrdersStatus !== null)
+        const statusOrders = ((window.currentOrdersStatus !== undefined && window.currentOrdersStatus !== null)
           ? window._ordersItems.filter(i => i.status === window.currentOrdersStatus)
-          : window._ordersItems;
+          : window._ordersItems).filter(o => orderMatchesPeriod(o, periodState));
         const sellers = getSellersSummaryForOrders(statusOrders);
         const titleMap = { 'PENDENTE': 'Pendentes', 'SEPARACAO': 'Em Separação', 'ROTA': 'Em Rota', 'CONCLUIDO': 'Concluídos' };
         const ctxTitle = window.currentOrdersStatus ? titleMap[window.currentOrdersStatus] : 'Geral';
@@ -2946,13 +3070,20 @@ function filterTowerOrders() {
       if (activeSellerBar) activeSellerBar.style.display = 'none';
       if (batchBtn) batchBtn.style.display = 'none';
       const empty = $('#ordersNoMatch'); if (empty) empty.hidden = true;
+      const subTitle = document.querySelector('.orders-toolbar .muted');
+      if (subTitle) {
+        const sellerOrdersCount = ((window.currentOrdersStatus !== undefined && window.currentOrdersStatus !== null)
+          ? window._ordersItems.filter(i => i.status === window.currentOrdersStatus)
+          : window._ordersItems).filter(o => o.origem === 'VENDEDOR' && orderMatchesPeriod(o, periodState)).length;
+        subTitle.textContent = `${sellerOrdersCount} pedido(s) de vendedores`;
+      }
       return;
     } else {
       if (dashContainer) dashContainer.style.display = 'none';
       if (tableContainer) tableContainer.style.display = 'block';
       if (batchBtn) batchBtn.style.display = '';
       if (activeSellerBar) {
-        const countOrders = window._ordersItems.filter(o => o.origem === 'VENDEDOR' && (o.vendedor_nome === window._selectedSellerForOrders || o.operador_nome === window._selectedSellerForOrders) && (!window.currentOrdersStatus || o.status === window.currentOrdersStatus)).length;
+        const countOrders = window._ordersItems.filter(o => o.origem === 'VENDEDOR' && (o.vendedor_nome === window._selectedSellerForOrders || o.operador_nome === window._selectedSellerForOrders) && (!window.currentOrdersStatus || o.status === window.currentOrdersStatus) && orderMatchesPeriod(o, periodState)).length;
         activeSellerBar.style.display = 'flex';
         activeSellerBar.innerHTML = `
           <button class="btn" onclick="window._selectedSellerForOrders=null;filterTowerOrders()">← Voltar para todos os vendedores</button>
@@ -2972,27 +3103,44 @@ function filterTowerOrders() {
   }
 
   let visible = 0;
-  document.querySelectorAll('#ordersTableContainer tr[data-order-search]').forEach(row => {
+  const allRows = document.querySelectorAll('#ordersTableContainer tr[data-order-search]');
+  allRows.forEach(row => {
     const okText = !q || row.dataset.orderSearch.includes(q);
     const rowOrigin = row.dataset.orderOrigin;
     const rowSeller = row.dataset.orderSeller || '';
+    const rowDate = row.dataset.orderDate || '';
     let okOrigin = true;
     if (oFilter) okOrigin = (rowOrigin === oFilter);
     let okSeller = true;
     if (oFilter === 'VENDEDOR' && window._selectedSellerForOrders) {
       okSeller = (rowSeller === window._selectedSellerForOrders);
     }
-    const ok = okText && okOrigin && okSeller;
+    let okPeriod = true;
+    if (hasPeriodFilter) {
+      if (!rowDate) {
+        okPeriod = false;
+      } else {
+        if (periodState.inicio && rowDate < periodState.inicio) okPeriod = false;
+        if (periodState.fim && rowDate > periodState.fim) okPeriod = false;
+      }
+    }
+    const ok = okText && okOrigin && okSeller && okPeriod;
     row.hidden = !ok;
     if (ok) visible++;
   });
 
   document.querySelectorAll('#ordersTableContainer .orders-neighborhood-card').forEach(card => {
-    const visibleInCard = card.querySelectorAll('tbody tr[data-order-search]:not([hidden])').length;
+    const visibleRows = Array.from(card.querySelectorAll('tbody tr[data-order-search]:not([hidden])'));
+    const visibleInCard = visibleRows.length;
     card.style.display = (visibleInCard > 0) ? 'block' : 'none';
+    const badge = card.querySelector('.orders-neighborhood-badge');
+    if (badge) {
+      const visibleTotal = visibleRows.reduce((acc, r) => acc + Number(r.dataset.orderTotal || 0), 0);
+      badge.textContent = `${visibleInCard} pedido(s) · ${brl(visibleTotal)}`;
+    }
   });
 
-  const empty = $('#ordersNoMatch'); if (empty) empty.hidden = (visible !== 0);
+  const empty = $('#ordersNoMatch'); if (empty) empty.hidden = (allRows.length === 0 || visible !== 0);
 
   const subTitle = document.querySelector('.orders-toolbar .muted');
   if (subTitle) {

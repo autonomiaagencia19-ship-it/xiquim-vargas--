@@ -1,4 +1,4 @@
-const CACHE = 'xv-shell-v1-8-39';
+const CACHE = 'xv-shell-v1-8-40';
 const SHELL = [
   '/',
   '/admin.html',
@@ -9,7 +9,7 @@ const SHELL = [
   '/styles.css',
   '/styles.css?v=1.8.39',
   '/app.js',
-  '/app.js?v=1.8.39',
+  '/app.js?v=1.8.40',
   '/role.js',
   '/role.js?v=1.8.39',
   '/assets/institucional/01_Logo_Xiquim_Vargas_HD.png',
