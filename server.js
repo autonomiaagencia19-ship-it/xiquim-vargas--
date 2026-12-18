@@ -16,6 +16,8 @@ if (IS_PROD && (!process.env.JWT_SECRET || process.env.JWT_SECRET === 'dev-xiqui
 const LOGIN_WINDOW_MS = 60_000, LOGIN_MAX = 20, loginAttempts = new Map();
 const REGISTER_WINDOW_MS = 60_000, REGISTER_MAX = 15, registerAttempts = new Map();
 const API_WINDOW_MS = 60_000, API_MAX = 600, apiBuckets = new Map();
+let _lastManualRestartAt = 0;
+const MANUAL_RESTART_COOLDOWN_MS = 120_000;
 const metrics = { startedAt: Date.now(), requests: 0, errors: 0, byStatus: new Map(), lastError: null };
 
 const sseClients = new Set();
@@ -2288,6 +2290,47 @@ async function route(req, res) {
     if (method === 'POST' && p === '/api/admin/rebuild-pdfs') { const user = requireRole(req, ['admin']); const orders = all("SELECT p.*,c.razao_social cliente_nome,c.cnpj_cpf,c.telefone cliente_telefone,u.nome operador_nome,u.role operador_role,uv.nome cliente_vendedor_nome,uw.nome web_usuario_nome FROM pedidos p JOIN clientes c ON c.id=p.cliente_id LEFT JOIN usuarios u ON u.id=p.operador_id LEFT JOIN usuarios uv ON uv.id=c.vendedor_id LEFT JOIN usuario_clientes uc ON uc.cliente_id=c.id LEFT JOIN usuarios uw ON uw.id=uc.usuario_id WHERE p.pdf_status<>'READY' OR p.pdf_path IS NULL ORDER BY p.created_at LIMIT 100"); let fixed = 0; for (const o of orders) { try { const items = all('SELECT pi.*,pr.nome produto_nome,pr.unidade FROM pedido_itens pi JOIN produtos pr ON pr.id=pi.produto_id WHERE pi.pedido_id=?', [o.id]); const file = path.join(STORAGE, 'pdfs', `${o.numero}.pdf`); makeOrderPdf({ ...o, origem_label: { WEB: 'Loja Online', VENDEDOR: 'Vendedor Externo', BALCAO: 'Frente de Loja' }[o.origem] }, items, file); run("UPDATE pedidos SET pdf_path=?,pdf_status='READY',pdf_error=NULL WHERE id=?", [storageRelativePath(file), o.id]); fixed++ } catch (e) { run("UPDATE pedidos SET pdf_status='ERROR',pdf_error=? WHERE id=?", [String(e.message).slice(0, 500), o.id]) } } audit({ userId: user.sub, action: 'REBUILD_PDFS', entity: 'system', after: { fixed, attempted: orders.length } }); return send(res, 200, { attempted: orders.length, fixed }); }
     if (method === 'GET' && p === '/api/admin/ia/status') { const user = requireRole(req, ['admin']); const conf = getGroqConfig(); return send(res, 200, { configured: Boolean(conf.apiKey), model: conf.model }) }
     if (method === 'POST' && p === '/api/admin/ia') { const user = requireRole(req, ['admin']); const b = await body(req); const resAI = await askAdministrativeAI(b.message); return send(res, 200, resAI) }
+    if (method === 'POST' && p === '/api/admin/system/restart') {
+      const user = requireRole(req, ['admin']);
+      const apiKey = process.env.RENDER_API_KEY;
+      const serviceId = process.env.RENDER_SERVICE_ID;
+      if (!apiKey || !serviceId) {
+        return send(res, 500, { error: 'RENDER_API_KEY ou RENDER_SERVICE_ID não configurados no servidor.' });
+      }
+      const now = Date.now();
+      if (_lastManualRestartAt > 0 && now - _lastManualRestartAt < MANUAL_RESTART_COOLDOWN_MS) {
+        return send(res, 429, {
+          error: 'Reinício já solicitado recentemente. Aguarde alguns instantes.',
+          retry_after_ms: MANUAL_RESTART_COOLDOWN_MS - (now - _lastManualRestartAt)
+        });
+      }
+      const resp = await globalThis.fetch(
+        'https://api.render.com/v1/services/' + encodeURIComponent(serviceId) + '/restart',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + apiKey,
+            Accept: 'application/json'
+          }
+        }
+      );
+      if (!resp.ok) {
+        return send(res, 502, { error: 'Falha ao solicitar reinício no Render (HTTP ' + resp.status + ').' });
+      }
+      _lastManualRestartAt = now;
+      audit({
+        userId: user.sub,
+        action: 'MANUAL_SERVER_RESTART',
+        entity: 'sistema',
+        entityId: serviceId,
+        ip: req.socket?.remoteAddress || '',
+        ua: String(req.headers['user-agent'] || '')
+      });
+      return send(res, 200, {
+        ok: true,
+        message: 'Reinício solicitado. O servidor voltará em aproximadamente 15–30 segundos.'
+      });
+    }
 
     if (method === 'POST' && p === '/api/logistics/loading-list/orders-pdf') {
       requireRole(req, ['admin']);

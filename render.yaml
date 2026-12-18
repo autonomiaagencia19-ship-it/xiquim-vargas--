@@ -15,6 +15,10 @@ services:
         value: /var/data
       - key: PUBLIC_BASE_URL
         sync: false
+      - key: RENDER_API_KEY
+        sync: false
+      - key: RENDER_SERVICE_ID
+        sync: false
     disk:
       name: erp-data
       mountPath: /var/data
